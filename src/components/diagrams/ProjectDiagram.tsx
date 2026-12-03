@@ -1,0 +1,125 @@
+import { useId } from "react";
+import type { ProjectId } from "../../data/site";
+
+type Box = { x: number; y: number; width: number; height: number };
+type Node = Box & { label: string; caption: string; tone?: "worker" | "signal" | "optional" };
+type Layout = {
+  nodes: Node[];
+  arrows: string[];
+  lane?: Box;
+};
+
+const diagrams = {
+  f3mf: {
+    label: "3MF 压缩包经 SAX 流式解析与 Web Worker 处理，再构建 Three.js 模型。",
+    landscape: {
+      nodes: [
+        { x: 16, y: 74, width: 102, height: 72, label: "3MF", caption: "压缩包" },
+        { x: 151, y: 74, width: 102, height: 72, label: "SAX", caption: "流式解析" },
+        { x: 286, y: 74, width: 128, height: 72, label: "Web Worker", caption: "SAX 泳道", tone: "worker" },
+        { x: 447, y: 74, width: 97, height: 72, label: "Three.js", caption: "构建器" },
+      ],
+      arrows: ["M118 110H151", "M253 110H286", "M414 110H447"],
+      lane: { x: 276, y: 58, width: 148, height: 104 },
+    },
+    portrait: {
+      nodes: [
+        { x: 63, y: 18, width: 154, height: 72, label: "3MF", caption: "压缩包" },
+        { x: 63, y: 122, width: 154, height: 72, label: "SAX", caption: "流式解析" },
+        { x: 63, y: 226, width: 154, height: 72, label: "Web Worker", caption: "SAX 泳道", tone: "worker" },
+        { x: 63, y: 330, width: 154, height: 72, label: "Three.js", caption: "构建器" },
+      ],
+      arrows: ["M140 90V122", "M140 194V226", "M140 298V330"],
+      lane: { x: 47, y: 215, width: 186, height: 94 },
+    },
+  },
+  mqlt: {
+    label: "三角网格拆为独立分块，在共享网格上量化。分块可选经 Draco Worker 编码，再写入 MQLT 容器。",
+    landscape: {
+      nodes: [
+        { x: 16, y: 50, width: 96, height: 66, label: "三角网格", caption: "输入" },
+        { x: 139, y: 50, width: 96, height: 66, label: "独立分块", caption: "网格切分" },
+        { x: 262, y: 50, width: 118, height: 66, label: "共享量化", caption: "共享网格", tone: "signal" },
+        { x: 448, y: 50, width: 96, height: 66, label: "MQLT", caption: "容器" },
+        { x: 348, y: 134, width: 124, height: 62, label: "Draco Worker", caption: "可选", tone: "optional" },
+      ],
+      arrows: [
+        "M112 83H139",
+        "M235 83H262",
+        "M380 83H448",
+        "M321 116V157Q321 165 329 165H348",
+        "M472 165H488Q496 165 496 157V116",
+      ],
+    },
+    portrait: {
+      nodes: [
+        { x: 16, y: 16, width: 140, height: 62, label: "三角网格", caption: "输入" },
+        { x: 16, y: 104, width: 140, height: 62, label: "独立分块", caption: "网格切分" },
+        { x: 16, y: 192, width: 140, height: 62, label: "共享量化", caption: "共享网格", tone: "signal" },
+        { x: 16, y: 342, width: 140, height: 62, label: "MQLT", caption: "容器" },
+        { x: 166, y: 260, width: 100, height: 62, label: "Draco Worker", caption: "可选", tone: "optional" },
+      ],
+      arrows: [
+        "M86 78V104",
+        "M86 166V192",
+        "M86 254V342",
+        "M156 223H208Q216 223 216 231V260",
+        "M216 322V365Q216 373 208 373H156",
+      ],
+    },
+  },
+} satisfies Record<ProjectId, { label: string; landscape: Layout; portrait: Layout }>;
+
+function Flow({ layout, label, portrait = false }: {
+  layout: Layout;
+  label: string;
+  portrait?: boolean;
+}) {
+  const arrowId = useId();
+  const hatchId = useId();
+
+  return (
+    <svg
+      className={portrait ? "diagram diagram--portrait" : "diagram diagram--landscape"}
+      viewBox={portrait ? "0 0 280 420" : "0 0 560 220"}
+      role="img"
+      aria-label={label}
+    >
+      <defs>
+        <marker id={arrowId} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+          <path className="diagram-line" d="M2 1L6 4L2 7" />
+        </marker>
+        <pattern id={hatchId} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <path className="diagram-hatch" d="M0 0V7" />
+        </pattern>
+      </defs>
+
+      {layout.lane && <rect className="diagram-lane" {...layout.lane} rx="14" />}
+      {layout.arrows.map((path) => (
+        <path key={path} className="diagram-line" d={path} markerEnd={"url(#" + arrowId + ")"} />
+      ))}
+
+      {layout.nodes.map(({ x, y, width, height, label, caption, tone }) => (
+        <g key={label} className="diagram-node" data-tone={tone}>
+          <rect className="diagram-node-box" x={x} y={y} width={width} height={height} rx="10" />
+          {tone === "optional" && (
+            <rect x={x} y={y} width={width} height={height} rx="10" fill={"url(#" + hatchId + ")"} />
+          )}
+          <text x={x + width / 2} y={y + height / 2 - 8} className="diagram-node-label">{label}</text>
+          <text x={x + width / 2} y={y + height / 2 + 13} className="diagram-node-caption">{caption}</text>
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+export function ProjectDiagram({ project }: { project: ProjectId }) {
+  const { label, landscape, portrait } = diagrams[project];
+
+  return (
+    <div className="diagram-surface">
+      <Flow label={label} layout={landscape} />
+      <Flow label={label} layout={portrait} portrait />
+    </div>
+  );
+}

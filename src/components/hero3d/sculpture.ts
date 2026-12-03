@@ -1,0 +1,349 @@
+import * as THREE from "three";
+import { createAlloy, createCrystalShader, createPointShader, createScanShader } from "./shaders";
+import type { createShaderUniforms } from "./shaders";
+
+type Uniforms = ReturnType<typeof createShaderUniforms>;
+type Arc = readonly [start: number, end: number];
+const turn = Math.PI * 2;
+const lengthSteps = 216;
+const crossSteps = 36;
+const latticeStep = 0.275;
+const quantizationStep = latticeStep / 1024;
+const signal = new THREE.Color("#F26A2E");
+const hot = new THREE.Color("#FF8A4C");
+
+function knotPath(u: number) {
+  const radius = 1.55 + 0.64 * Math.cos(3 * u);
+  return new THREE.Vector3(radius * Math.cos(2 * u), 0.81 * Math.sin(3 * u), radius * Math.sin(2 * u));
+}
+
+function sculptedRing(index: number) {
+  const u = index / lengthSteps * turn;
+  const center = knotPath(u);
+  const tangent = knotPath(u + 0.001).sub(knotPath(u - 0.001)).normalize();
+  const normal = new THREE.Vector3(Math.cos(2 * u), 0, Math.sin(2 * u));
+  normal.addScaledVector(tangent, -normal.dot(tangent)).normalize();
+  const binormal = new THREE.Vector3().crossVectors(tangent, normal);
+  const wide = 0.52 + 0.065 * Math.cos(6 * u + 0.4);
+  const deep = 0.39 + 0.052 * Math.sin(3 * u + 0.9);
+  const signedPow = (x: number, exp: number) => Math.sign(x) * Math.abs(x) ** exp;
+
+  return Array.from({ length: crossSteps }, (_, side) => {
+    const v = side / crossSteps * turn;
+    const angle = v + u + 0.47 * Math.sin(3 * u);
+    const panel = 1 - 0.06 * (0.5 + 0.5 * Math.cos(6 * v)) ** 6;
+    const x = wide * signedPow(Math.cos(angle), 0.62);
+    const y = deep * signedPow(Math.sin(angle), 0.67);
+    return center.clone().addScaledVector(normal, x * panel).addScaledVector(binormal, y * panel);
+  });
+}
+
+function createChunks(material: THREE.MeshPhysicalMaterial) {
+  const positions = Array.from({ length: lengthSteps }, (_, index) => sculptedRing(index));
+  const next = (i: number, size: number) => (i + 1) % size;
+  const previous = (i: number, size: number) => (i + size - 1) % size;
+  const along = new THREE.Vector3();
+  const across = new THREE.Vector3();
+  const normals = positions.map((slice, i) => slice.map((_, j) => {
+    along.subVectors(positions[next(i, lengthSteps)][j], positions[previous(i, lengthSteps)][j]);
+    across.subVectors(slice[next(j, crossSteps)], slice[previous(j, crossSteps)]);
+    return new THREE.Vector3().crossVectors(across, along).normalize();
+  }));
+  // Snap the shared surface before emitting separate vertex buffers for the octants.
+  const snap = (value: number) => Math.round(value / quantizationStep) * quantizationStep;
+  for (const slice of positions) {
+    for (const point of slice) point.set(snap(point.x), snap(point.y), snap(point.z));
+  }
+  const buckets = Array.from({ length: 8 }, () => ({
+    positions: [] as number[],
+    normals: [] as number[],
+    uvs: [] as number[],
+    centroid: new THREE.Vector3(),
+    area: 0,
+  }));
+  const midpoint = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  type Vertex = readonly [number, number];
+
+  function triangle(v0: Vertex, v1: Vertex, v2: Vertex) {
+    const at = ([i, j]: Vertex) => positions[i % lengthSteps][j % crossSteps];
+    const p0 = at(v0);
+    const p1 = at(v1);
+    const p2 = at(v2);
+    midpoint.copy(p0).add(p1).add(p2).multiplyScalar(1 / 3);
+    const region = Number(midpoint.x > 0) | (Number(midpoint.y > 0) << 1) | (Number(midpoint.z > 0) << 2);
+    const chunk = buckets[region];
+    const area = side.subVectors(p1, p0).cross(across.subVectors(p2, p0)).length() / 2;
+    chunk.centroid.addScaledVector(midpoint, area);
+    chunk.area += area;
+    for (const [i, j] of [v0, v1, v2]) {
+      const p = positions[i % lengthSteps][j % crossSteps];
+      const n = normals[i % lengthSteps][j % crossSteps];
+      chunk.positions.push(p.x, p.y, p.z);
+      chunk.normals.push(n.x, n.y, n.z);
+      chunk.uvs.push(i / lengthSteps, j / crossSteps);
+    }
+  }
+
+  for (let i = 0; i < lengthSteps; i++) {
+    for (let j = 0; j < crossSteps; j++) {
+      triangle([i, j], [i, j + 1], [i + 1, j + 1]);
+      triangle([i, j], [i + 1, j + 1], [i + 1, j]);
+    }
+  }
+
+  const boundary = new THREE.LineBasicMaterial({ color: "#C5DFEF", transparent: true, opacity: 0, depthWrite: false });
+  const bounding = new THREE.LineBasicMaterial({ color: "#9AD9EE", transparent: true, opacity: 0, depthWrite: false });
+  const chunks = buckets.filter(({ area }) => area > 0).map((bucket) => {
+    const centroid = bucket.centroid.divideScalar(bucket.area);
+    const barycentric = new Float32Array(bucket.positions.length);
+    for (let i = 0; i < barycentric.length; i += 9) barycentric[i] = barycentric[i + 4] = barycentric[i + 8] = 1;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(bucket.positions, 3));
+    geometry.setAttribute("normal", new THREE.Float32BufferAttribute(bucket.normals, 3));
+    geometry.setAttribute("uv", new THREE.Float32BufferAttribute(bucket.uvs, 2));
+    geometry.setAttribute("barycentric", new THREE.BufferAttribute(barycentric, 3));
+    geometry.translate(-centroid.x, -centroid.y, -centroid.z);
+    geometry.computeBoundingBox();
+    const bounds = geometry.boundingBox!;
+    const size = bounds.getSize(new THREE.Vector3()).addScalar(0.044);
+    const box = new THREE.BoxGeometry(size.x, size.y, size.z);
+    const cage = new THREE.LineSegments(new THREE.EdgesGeometry(box), bounding);
+    box.dispose();
+    cage.position.copy(bounds.getCenter(new THREE.Vector3()));
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 27), boundary);
+    edges.scale.setScalar(1.001);
+    const part = new THREE.Group();
+    part.position.copy(centroid);
+    part.add(new THREE.Mesh(geometry, material), edges, cage);
+    return { part, centroid, direction: centroid.clone().normalize(), cage, edges };
+  });
+
+  const triangles = buckets.reduce((total, bucket) => total + bucket.positions.length / 9, 0);
+  return { chunks, boundary, bounding, triangles, vertices: lengthSteps * crossSteps };
+}
+
+function machinedArc(radius: number, thickness: number, depth: number, arcs: readonly Arc[]) {
+  const profile = [
+    [-0.5, -0.3], [-0.5, 0.3], [-0.32, 0.5], [0.31, 0.5],
+    [0.5, 0.26], [0.5, -0.26], [0.29, -0.5], [-0.31, -0.5],
+  ];
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (const [start, end] of arcs) {
+    const first = positions.length / 3;
+    const segments = Math.max(2, Math.ceil((end - start) * 16));
+    const ringSize = profile.length;
+    for (let i = 0; i <= segments; i++) {
+      const angle = THREE.MathUtils.lerp(start, end, i / segments);
+      for (const [radial, axial] of profile) {
+        const r = radius + radial * thickness;
+        positions.push(r * Math.cos(angle), axial * depth, r * Math.sin(angle));
+      }
+    }
+    for (let i = 0; i < segments; i++) {
+      const row = first + i * ringSize;
+      for (let j = 0; j < ringSize; j++) {
+        const k = (j + 1) % ringSize;
+        indices.push(row + j, row + j + ringSize, row + k + ringSize, row + j, row + k + ringSize, row + k);
+      }
+    }
+    const last = first + segments * ringSize;
+    if (end - start < turn - 0.001) {
+      for (let j = 1; j < ringSize - 1; j++) indices.push(first, first + j, first + j + 1, last, last + j + 1, last + j);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function radialSegments(radius: number, steps: number, tick: (index: number) => number) {
+  const points: number[] = [];
+  for (let index = 0; index < steps; index++) {
+    const angle = index / steps * turn;
+    const inner = radius - tick(index);
+    points.push(
+      inner * Math.cos(angle), 0.008, inner * Math.sin(angle),
+      radius * Math.cos(angle), 0.008, radius * Math.sin(angle),
+    );
+  }
+  return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+}
+
+function traceArcs(radius: number, arcs: readonly Arc[]) {
+  const points: number[] = [];
+  for (const [start, end] of arcs) {
+    const steps = Math.max(2, Math.ceil((end - start) * 32));
+    for (let i = 0; i < steps; i++) {
+      for (const offset of [i, i + 1]) {
+        const a = THREE.MathUtils.lerp(start, end, offset / steps);
+        points.push(radius * Math.cos(a), 0.008, radius * Math.sin(a));
+      }
+    }
+  }
+  return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+}
+
+function createGimbals() {
+  const metal = new THREE.MeshPhysicalMaterial({ color: "#47576B", metalness: 0.8, roughness: 0.29, clearcoat: 0.65, envMapIntensity: 0.61 });
+  metal.customProgramCacheKey = () => "gimbal-metal";
+  metal.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", [
+      "outgoingLight *= min(1.0, 0.76 / max(dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722)), 0.001));",
+      "#include <opaque_fragment>",
+    ].join("\n"));
+  };
+  const ticks = new THREE.LineBasicMaterial({ color: "#9DACC0", transparent: true, opacity: 0.66, depthWrite: false });
+  const tracer = new THREE.LineBasicMaterial({ color: hot.clone().multiplyScalar(3.1), transparent: true, opacity: 0.76, depthWrite: false });
+  const primary = new THREE.Group();
+  const secondary = new THREE.Group();
+  const tertiary = new THREE.Group();
+
+  primary.add(
+    new THREE.Mesh(machinedArc(3.14, 0.092, 0.082, [[0.06, 0.88], [1.02, 2.53], [2.73, 4.42], [4.59, 6.14]]), metal),
+    new THREE.LineSegments(radialSegments(3.09, 72, (index) => index % 6 === 0 ? 0.25 : index % 3 === 0 ? 0.16 : 0.087), ticks),
+    new THREE.LineSegments(traceArcs(2.8, [[0.17, 1.49], [1.65, 3.29], [3.49, 5.96]]), ticks),
+    new THREE.LineSegments(traceArcs(3.205, [[0.85, 1.01], [2.18, 2.51], [4.59, 5.63]]), tracer),
+    new THREE.Mesh(machinedArc(3.14, 0.021, 0.098, [[4.94, 5.29]]), new THREE.MeshBasicMaterial({ color: hot.clone().multiplyScalar(3.7) })),
+  );
+  secondary.add(
+    new THREE.Mesh(machinedArc(3.02, 0.055, 0.053, [[0.12, 1.28], [1.53, 2.72], [2.91, 4.1], [4.28, 6.16]]), metal),
+    new THREE.LineSegments(traceArcs(3.09, [[0.13, 1.05], [1.2, 2.78], [3.0, 4.38], [4.56, 5.88]]), ticks),
+    new THREE.LineSegments(traceArcs(3.13, [[1.28, 1.47], [4.52, 4.7], [5.73, 6.14]]), tracer),
+  );
+  tertiary.add(
+    new THREE.LineSegments(traceArcs(3.45, [[0.1, 0.67], [0.76, 1.52], [1.73, 2.9], [3.13, 4.1], [4.22, 5.36], [5.53, 6.21]]), ticks),
+    new THREE.LineSegments(radialSegments(3.47, 36, (index) => index % 3 === 0 ? 0.1 : 0.045), ticks),
+  );
+
+  const axesMaterial = new THREE.LineBasicMaterial({ color: "#9AC3E2", transparent: true, opacity: 0, depthWrite: false });
+  const axes = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",
+    new THREE.Float32BufferAttribute([
+      -3.55, 0, 0, 3.55, 0, 0,
+      0, -2.85, 0, 0, 2.85, 0,
+      0, 0, -3.55, 0, 0, 3.55,
+    ], 3),
+  ), axesMaterial);
+
+  return { primary, secondary, tertiary, metal, ticks, tracer, axes, axesMaterial };
+}
+
+function pointGeometry(points: number[], heat: number[], sizes: number[]) {
+  return new THREE.BufferGeometry()
+    .setAttribute("position", new THREE.Float32BufferAttribute(points, 3))
+    .setAttribute("aHeat", new THREE.Float32BufferAttribute(heat, 1))
+    .setAttribute("aSize", new THREE.Float32BufferAttribute(sizes, 1));
+}
+
+function latticeGeometry() {
+  const points = [], heat = [], sizes = [];
+  for (let x = -6; x <= 6; x++) {
+    for (let y = -6; y <= 6; y++) {
+      for (let z = -6; z <= 6; z++) {
+        const distance = Math.hypot(x, y, z);
+        if (Math.abs(x) + Math.abs(y) + Math.abs(z) > 13 || distance < 2.3) continue;
+        points.push(x * latticeStep, y * latticeStep, z * latticeStep);
+        heat.push(1 - THREE.MathUtils.smoothstep(distance, 3.1, 6.35));
+        sizes.push(distance < 4.4 ? 3.3 : 2.65);
+      }
+    }
+  }
+  return pointGeometry(points, heat, sizes);
+}
+
+export function createDust(uniforms: Uniforms) {
+  let seed = 1093;
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  const points = [], heat = [], sizes = [];
+  for (let i = 0; i < 470; i++) {
+    const close = i < 140;
+    const radius = close ? 3.45 + random() * 2.6 : 5 + random() * 22;
+    const angle = random() * turn;
+    points.push(Math.cos(angle) * radius, (random() - 0.5) * (close ? 6 : 13), Math.sin(angle) * radius);
+    heat.push(close ? random() * 1.03 : random() * 0.79);
+    sizes.push(0.8 + random() * (close ? 2.5 : 2));
+  }
+  return new THREE.Points(pointGeometry(points, heat, sizes), createPointShader(uniforms, false));
+}
+
+export function createSculpture(uniforms: Uniforms) {
+  const group = new THREE.Group();
+  const shell = new THREE.Group();
+  const alloy = createAlloy(uniforms);
+  const { chunks, boundary, bounding, triangles, vertices } = createChunks(alloy);
+  shell.add(...chunks.map(({ part }) => part));
+  group.add(shell);
+
+  const crystal = new THREE.Mesh(new THREE.IcosahedronGeometry(0.85, 1).scale(0.79, 1.17, 0.79), createCrystalShader(uniforms));
+  crystal.geometry.computeVertexNormals();
+  const carrier = new THREE.Group();
+  carrier.add(crystal);
+  const coronaMaterial = new THREE.MeshBasicMaterial({ color: signal.clone().multiplyScalar(3.5) });
+  const corona = new THREE.Mesh(new THREE.TorusGeometry(0.94, 0.014, 5, 76, turn - 0.9), coronaMaterial);
+  const innerCorona = new THREE.Mesh(new THREE.TorusGeometry(0.79, 0.017, 5, 64, turn - 1.4), coronaMaterial);
+  corona.rotation.x = 1.08;
+  innerCorona.rotation.y = 1.19;
+  carrier.add(corona, innerCorona);
+  group.add(carrier);
+
+  const gimbal = createGimbals();
+  group.add(gimbal.primary, gimbal.secondary, gimbal.tertiary, gimbal.axes);
+  const lattice = new THREE.Points(latticeGeometry(), createPointShader(uniforms, true));
+  group.add(lattice);
+  const scan = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 6.2).rotateX(-Math.PI / 2), createScanShader(uniforms));
+  scan.renderOrder = 1;
+  group.add(scan);
+
+  const darkAlloy = new THREE.Color("#1C1F26");
+  const lightAlloy = new THREE.Color("#D8DDE6");
+  const darkRing = new THREE.Color("#546980");
+  const lightRing = new THREE.Color("#8292A6");
+  const darkTicks = new THREE.Color("#A6BDD2");
+  const lightTicks = new THREE.Color("#344A60");
+  const cadTicks = new THREE.Color("#E0EFFB");
+  const darkCage = new THREE.Color("#A6D9EC");
+  const lightCage = new THREE.Color("#48819B");
+
+  function update(time: number, progress: number) {
+    const { uLight, uQuilt, uWire, uScan, uScanY } = uniforms;
+    const light = uLight.value, quilt = uQuilt.value, wire = uWire.value, scanAmount = uScan.value;
+    alloy.color.copy(darkAlloy).lerp(lightAlloy, light);
+    alloy.envMapIntensity = THREE.MathUtils.lerp(1.28, 0.86, light);
+    shell.rotation.set(1.03 - quilt * 0.20, -0.34 + time * 0.108 + progress * 0.42, -0.29 + quilt * 0.24);
+    const separation = quilt * 0.92;
+    for (const { part, centroid, direction, cage, edges } of chunks) {
+      const assembly = THREE.MathUtils.smoothstep(scanAmount, 0.42, 1) * 0.033 *
+        Math.exp(-Math.abs(centroid.y - uScanY.value) * 1.8);
+      part.position.copy(centroid).addScaledVector(direction, separation + assembly);
+      part.rotation.set(direction.z * separation * 0.14, direction.x * separation * 0.18, direction.y * separation * -0.17);
+      cage.visible = quilt > 0.02;
+      edges.visible = quilt + wire > 0.02;
+    }
+    boundary.opacity = Math.max(quilt * 0.49, wire * 0.83);
+    bounding.opacity = quilt * 0.32;
+    bounding.color.copy(darkCage).lerp(lightCage, light);
+    gimbal.metal.color.copy(darkRing).lerp(lightRing, light);
+    gimbal.ticks.color.copy(darkTicks).lerp(cadTicks, wire * 0.6).lerp(lightTicks, light * 0.81);
+    gimbal.ticks.opacity = 0.54 + wire * 0.38;
+    gimbal.primary.rotation.set(0.32 - wire * 0.20, -0.32 + time * 0.13, -0.52 + wire * 0.29);
+    gimbal.secondary.rotation.set(1.02 + quilt * 0.17, 0.24 - time * 0.083, 0.51);
+    gimbal.tertiary.rotation.set(0.07, 0.13 + time * 0.047, -0.03);
+    gimbal.axes.visible = wire > 0.02;
+    gimbal.axesMaterial.opacity = wire * 0.33;
+    gimbal.tracer.opacity = 0.70 + wire * 0.18;
+    lattice.rotation.copy(shell.rotation);
+    lattice.visible = quilt > 0.015;
+    carrier.rotation.set(-0.15, time * -0.35, 0.28);
+    crystal.scale.setScalar(1 + Math.sin(time * 2.2) * 0.045 + quilt * 0.22);
+    scan.position.y = uScanY.value;
+    scan.visible = scanAmount > 0.015;
+  }
+
+  return { group, triangles, vertices, chunks: chunks.length, update };
+}
