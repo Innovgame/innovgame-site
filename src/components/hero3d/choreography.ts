@@ -71,7 +71,7 @@ export function placeCamera(
   const available = Math.max(0, Math.min(slot.right - slot.left, slot.bottom - slot.top) / 2);
   const focalLength = height / (2 * Math.tan(radians(restFov / 2)));
   const maxModelRadius = restRadius * available / Math.hypot(focalLength, available);
-  return { x: x / width, y: 1 - y / height, radius, maxModelRadius };
+  return { x: x / width, y: 1 - y / height, maxModelRadius };
 }
 
 export function storyLook(input: SceneInput, frame: StoryFrame, drawerChapter: ChapterIndex, drawerMix: number) {

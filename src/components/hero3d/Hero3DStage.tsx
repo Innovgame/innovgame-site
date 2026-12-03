@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import { site } from "../../data/site";
 import type { ProjectId } from "../../data/site";
-import { createStageLayout, wordWidth } from "./stageLayout";
+import { createStageLayout } from "./stageLayout";
 import type { StageController } from "./stageScene";
 import { chapters, modeLabels, modes } from "./story";
 import type { DisplayMode, SceneInput } from "./story";
@@ -109,15 +109,11 @@ export function Hero3DStage({ project, preview, story }: {
       }
       controller?.draw(frame, input.current);
       if (!webglReady) {
-        const { sculpture, word, wordOpacity } = fallbackLayout(frame, input.current.project);
+        const sculpture = fallbackLayout(frame, input.current.project);
         const px = (value: number) => value.toFixed(2) + "px";
         stillImage.style.setProperty("--fallback-x", px((sculpture.left + sculpture.right) / 2));
         stillImage.style.setProperty("--fallback-y", px((sculpture.top + sculpture.bottom) / 2));
         stillImage.style.setProperty("--fallback-size", px(Math.min(sculpture.right - sculpture.left, sculpture.bottom - sculpture.top)));
-        stillImage.style.setProperty("--fallback-word-x", px((word.left + word.right) / 2));
-        stillImage.style.setProperty("--fallback-word-y", px((word.top + word.bottom) / 2));
-        stillImage.style.setProperty("--fallback-word-size", px(wordWidth(word) * .46));
-        stillImage.style.setProperty("--fallback-word-opacity", wordOpacity.toFixed(3));
       }
     });
 
@@ -182,7 +178,6 @@ export function Hero3DStage({ project, preview, story }: {
     <>
       <div className="full-stage" data-status={status} data-chapter={chapter} aria-hidden="true">
         <div ref={fallback} className="stage-fallback">
-          <span className="stage-fallback-word">{site.owner}</span>
           <StaticSculpture />
         </div>
         <div ref={canvas} className="stage-canvas" />

@@ -41,7 +41,6 @@ export function Overview({ triangles, onOpen, onHover, onFocus }: OverviewProps)
             <span>NO. 01 OF 04 / 3MF CORE</span>
           </div>
           <div className="hero-stage" aria-hidden="true">
-            <div data-slot="word" />
             <div data-slot="hero" />
             <EngineeringStamp />
           </div>

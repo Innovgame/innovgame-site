@@ -304,40 +304,6 @@ export function createBackdrop(uniforms: StageUniforms) {
   return mesh;
 }
 
-export function createWordShader(uniforms: StageUniforms, texture: THREE.CanvasTexture) {
-  return new THREE.ShaderMaterial({
-    uniforms: { ...uniforms, uWord: { value: texture }, uWordOpacity: { value: 1 } },
-    // Blend in the opaque queue so the word draws between the backdrop and the sculpture.
-    blending: THREE.CustomBlending,
-    blendSrc: THREE.SrcAlphaFactor,
-    blendDst: THREE.OneMinusSrcAlphaFactor,
-    depthWrite: false,
-    vertexShader: `
-      varying vec2 vWord;
-      void main() {
-        vWord = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D uWord;
-      uniform float uLight, uWordOpacity;
-      uniform vec2 uViewport;
-      uniform vec3 uEmber;
-      varying vec2 vWord;
-      ${sweep}
-      void main() {
-        float mask = texture2D(uWord, vWord).a;
-        vec2 wipe = sweepLight(sweepDistance(gl_FragCoord.xy / uViewport));
-        vec3 tint = mix(vec3(0.35, 0.40, 0.48), vec3(0.035, 0.048, 0.064), uLight);
-        tint += uEmber * (wipe.x * 1.55 + wipe.y * 0.50);
-        gl_FragColor = vec4(tint, mask * mix(0.19, 0.17, uLight) * uWordOpacity);
-        ${output}
-      }
-    `,
-  });
-}
-
 export function createFloorShader(uniforms: StageUniforms) {
   return new THREE.ShaderMaterial({
     uniforms,

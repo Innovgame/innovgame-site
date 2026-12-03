@@ -9,7 +9,6 @@ import { createDust, createSculpture } from "./sculpture";
 import { createBackdrop, createFloorShader, createShaderUniforms } from "./shaders";
 import { attachCallout } from "./calloutPins";
 import { createStageLayout } from "./stageLayout";
-import { createStageWord } from "./stageWord";
 import type { ChapterIndex, SceneInput, StoryFrame } from "./story";
 import type { StoryController } from "./storyScroll";
 import { attachTurntable } from "./turntable";
@@ -93,7 +92,6 @@ export function mountStage(
   let environment: THREE.WebGLRenderTarget | undefined;
   let composer: EffectComposer | undefined;
   let bloom: UnrealBloomPass | undefined;
-  let word: ReturnType<typeof createStageWord>;
   const passes: (RenderPass | UnrealBloomPass | OutputPass)[] = [];
   let disposed = false;
   let observer: ResizeObserver | undefined;
@@ -107,7 +105,6 @@ export function mountStage(
     observer?.disconnect();
     themeObserver?.disconnect();
     disposeObjects(scene);
-    word?.texture.dispose();
     environment?.dispose();
     for (const pass of passes) pass.dispose();
     composer?.dispose();
@@ -149,8 +146,6 @@ export function mountStage(
     const sculpture = createSculpture(uniforms);
     const { group, triangles, vertices, chunks, pickables } = sculpture;
     const backdrop = createBackdrop(uniforms);
-    word = createStageWord(uniforms);
-    if (word) scene.add(word.mesh);
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(44, 44).rotateX(-Math.PI / 2), createFloorShader(uniforms));
     const dust = createDust(uniforms);
     const key = new THREE.DirectionalLight("#E1EFFF", 3.1);
@@ -184,7 +179,7 @@ export function mountStage(
       });
     });
 
-    const frameSlots = createStageLayout(story.root);
+    const stageLayout = createStageLayout(story.root);
     const callout = attachCallout(pin, pickables, sculpture.signalSurface);
     const hitTest = new THREE.Raycaster();
     const pixel = new THREE.Vector2();
@@ -263,8 +258,8 @@ export function mountStage(
 
         turntable.step(frame);
         const { orbit } = turntable;
-        const slots = frameSlots(frame, input.project);
-        const framing = placeCamera(camera, look.pose, width, height, slots.sculpture, orbit, frame.opening);
+        const sculptureBox = stageLayout(frame, input.project);
+        const framing = placeCamera(camera, look.pose, width, height, sculptureBox, orbit, frame.opening);
         backdrop.material.uniforms.uHotspot.value.set(framing.x, framing.y);
         key.position.set(4.8 + orbit.x * 1.8, 4.8 - orbit.y * 1.3, 4.2);
         key.intensity = THREE.MathUtils.lerp(3.1, 2.05, theme);
@@ -279,7 +274,6 @@ export function mountStage(
         group.updateMatrixWorld(true);
         sculpture.fadeNearChunks(camera);
         floor.position.y = -3.24 * scale;
-        word?.update(camera, slots.word, slots.wordOpacity, width, height, framing.radius, orbit);
 
         if (composer) composer.render(dt);
         else webgl.render(scene, camera);
@@ -291,7 +285,7 @@ export function mountStage(
         const pinStrength = [0, uniforms.uScan.value, uniforms.uQuilt.value, uniforms.uWire.value][chapter];
         if (chapter !== 0 && pinStrength > .40 && group.visible && !input.project) {
           const point = sculpture.pinPosition(chapter, pinWorld, time);
-          callout.place(chapter, point, camera, slots.sculpture, width, height, still);
+          callout.place(chapter, point, camera, sculptureBox, width, height, still);
         } else {
           callout.hide();
         }

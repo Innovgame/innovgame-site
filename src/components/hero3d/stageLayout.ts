@@ -1,4 +1,4 @@
-import { chapters, panelOpacity, projectChapter, smoothRange, unit } from "./story";
+import { chapters, projectChapter, smoothRange, unit } from "./story";
 import type { ChapterIndex, SceneInput, StoryFrame } from "./story";
 
 export type StageBox = { left: number; right: number; top: number; bottom: number };
@@ -27,7 +27,6 @@ function intersection(from: StageBox, to: StageBox): StageBox {
 
 export function createStageLayout(root: HTMLElement) {
   const slots = chapters.map(({ slot }) => root.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!);
-  const wordSlot = root.querySelector<HTMLElement>('[data-slot="word"]')!;
   const drawer = root.parentElement?.querySelector<HTMLDialogElement>(".project-drawer");
   const read = (chapter: ChapterIndex) => slots[chapter].getBoundingClientRect();
 
@@ -67,17 +66,6 @@ export function createStageLayout(root: HTMLElement) {
       sculpture = read(frame.chapter);
     }
 
-    let wordOpacity = Number(frame.chapter === 0);
-    if (!frame.reduced) {
-      wordOpacity = frame.jump
-        ? frame.jump.from === 0 ? 1 - smoothRange(frame.jump.mix, 0, .49)
-          : frame.jump.to === 0 ? smoothRange(frame.jump.mix, .51, 1) : 0
-        : panelOpacity(frame.progress, 0);
-    }
-    return { sculpture, word: wordSlot.getBoundingClientRect(), wordOpacity: project ? 0 : wordOpacity };
+    return sculpture;
   };
-}
-
-export function wordWidth(box: StageBox) {
-  return Math.max(0, Math.min(box.right - box.left, (box.bottom - box.top) * 2));
 }

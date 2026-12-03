@@ -4,7 +4,6 @@ const name = owner + subtitle;
 
 export const site = {
   name,
-  owner,
   title: name + " — 全栈开发者 & Web 3D 开源作品集",
   year: 2026,
   bio: "全栈开发者，热爱技术和新鲜事物，AI 重度用户",

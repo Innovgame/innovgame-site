@@ -117,7 +117,6 @@
 
   .hero-stage { position: relative; min-height: 0; }
   .hero-stage [data-slot] { position: absolute; }
-  .hero-stage [data-slot="word"] { inset: 0 4%; }
   .hero-stage [data-slot="hero"] { inset: 0 13%; }
 
   .hero-stamp {
@@ -497,7 +496,6 @@
     .hero-meta { font-size: clamp(6.5px, 1.9vw, 10px); letter-spacing: .045em; padding-block-end: 6px; }
     .hero-meta span:first-child { gap: 4px; }
     .hero-meta span:first-child::before { width: 6px; }
-    .hero-stage [data-slot="word"] { inset-inline: 0; }
     .hero-stage [data-slot="hero"] { inset-inline: 9%; }
     .hero-stamp { display: none; }
     .hero-hud { grid-template-columns: minmax(0, 1fr); gap: 8px; }

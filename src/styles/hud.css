@@ -37,16 +37,6 @@
     color: var(--stage-ink);
   }
 
-  .stage-fallback-word {
-    position: absolute;
-    inset: var(--fallback-word-y, 43%) auto auto var(--fallback-word-x, 50%);
-    color: var(--stage-ink);
-    font: 900 var(--fallback-word-size, 26vw)/1 var(--font-ui);
-    white-space: nowrap;
-    transform: translate(-50%, -50%);
-    opacity: calc(.23 * var(--fallback-word-opacity, 1));
-  }
-
   body:has(.full-stage[data-status="unavailable"]) .hero-control-hint { visibility: hidden; }
 
   .site-header {
