@@ -15,10 +15,12 @@ This project tracks changes in the [Keep a Changelog](https://keepachangelog.com
 
 - Expanded the Chinese README with site, development, deployment, and third-party license information.
 - Extended Git ignore rules for local environment files and generated output.
+- Replaced the site brand mark and favicon with the Sliced Core Orange logo.
 
 ### Removed
 
 - Removed unrelated 3D-printable stand scripts (`scripts/`), exports (`exports/`), and the unused placeholder icon (`assets/icon.svg`).
+- Removed the large background "橙子" text from the 3D hero stage and its static fallback.
 
 ## [0.1.0] - 2026-12-03
 
