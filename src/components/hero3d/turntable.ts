@@ -1,10 +1,27 @@
-export function attachTurntable(host: HTMLElement, canvas: HTMLCanvasElement, signal: AbortSignal, redraw: () => void) {
+import type { StoryFrame } from "./story";
+
+const degrees = Math.PI / 180;
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+export function attachTurntable(
+  host: HTMLElement,
+  canvas: HTMLCanvasElement,
+  signal: AbortSignal,
+  invalidate: () => void,
+  pick: (x: number, y: number) => void,
+) {
   const orbit = { yaw: 0, pitch: 0, x: 0, y: 0 };
-  let pointer: { id: number; x: number; y: number; dragging: boolean } | undefined;
+  const parallax = { x: 0, y: 0 };
+  let pointer: { id: number; x: number; y: number; time: number; dragging: boolean } | undefined;
+  let yawVelocity = 0;
+  let pitchVelocity = 0;
+  let releasedAt = -Infinity;
+  let yawLimit = 40 * degrees;
 
   canvas.addEventListener("pointerdown", (event) => {
     if (!event.isPrimary || event.button !== 0 || pointer) return;
-    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
+    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp, dragging: false };
+    yawVelocity = pitchVelocity = 0;
     if (event.pointerType !== "touch") canvas.setPointerCapture(event.pointerId);
   }, { signal });
 
@@ -22,20 +39,31 @@ export function attachTurntable(host: HTMLElement, canvas: HTMLCanvasElement, si
       pointer.dragging = true;
       canvas.setPointerCapture(event.pointerId);
       canvas.dataset.dragging = "";
-      orbit.x = orbit.y = 0;
+      parallax.x = parallax.y = 0;
     }
 
-    orbit.yaw -= dx * (touch ? 0.008 : 0.0065);
-    orbit.pitch = Math.min(0.59, Math.max(-0.47, orbit.pitch - dy * 0.005));
+    const yaw = clamp(orbit.yaw - dx * (touch ? .007 : .0055), -yawLimit, yawLimit);
+    const pitch = clamp(orbit.pitch + dy * .0045, -10 * degrees, 14 * degrees);
+    const elapsed = Math.max(.012, (event.timeStamp - pointer.time) / 1000);
+    yawVelocity = clamp((yaw - orbit.yaw) / elapsed, -1.7, 1.7);
+    pitchVelocity = clamp((pitch - orbit.pitch) / elapsed, -.8, .8);
+    orbit.yaw = yaw;
+    orbit.pitch = pitch;
     pointer.x = event.clientX;
     pointer.y = event.clientY;
-    redraw();
+    pointer.time = event.timeStamp;
+    invalidate();
   }, { signal });
 
   function finish(event: PointerEvent) {
     if (!pointer || pointer.id !== event.pointerId) return;
+    const drag = pointer.dragging;
+    if (event.type !== "pointerup" || event.timeStamp - pointer.time > 80) yawVelocity = pitchVelocity = 0;
     pointer = undefined;
     delete canvas.dataset.dragging;
+    if (drag) releasedAt = performance.now();
+    else if (event.type === "pointerup") pick(event.clientX, event.clientY);
+    invalidate();
   }
   canvas.addEventListener("pointerup", finish, { signal });
   canvas.addEventListener("pointercancel", finish, { signal });
@@ -43,19 +71,48 @@ export function attachTurntable(host: HTMLElement, canvas: HTMLCanvasElement, si
 
   window.addEventListener("pointermove", (event) => {
     if (pointer || event.pointerType !== "mouse") return;
-    orbit.x = event.clientX / Math.max(1, host.clientWidth) * 2 - 1;
-    orbit.y = event.clientY / Math.max(1, host.clientHeight) * 2 - 1;
+    parallax.x = event.clientX / Math.max(1, host.clientWidth) * 2 - 1;
+    parallax.y = event.clientY / Math.max(1, host.clientHeight) * 2 - 1;
+    invalidate();
   }, { signal, passive: true });
 
   document.documentElement.addEventListener("pointerleave", () => {
-    orbit.x = orbit.y = 0;
+    parallax.x = parallax.y = 0;
+    invalidate();
   }, { signal });
 
   return {
     orbit,
+    step({ now, dt, delta, chapter, reduced }: StoryFrame) {
+      yawLimit = (chapter === 1 ? 25 : 40) * degrees;
+      if (reduced) {
+        orbit.x = orbit.y = yawVelocity = pitchVelocity = 0;
+      } else {
+        const pointerDamping = 1 - Math.exp(-3 * dt);
+        orbit.x += (parallax.x - orbit.x) * pointerDamping;
+        orbit.y += (parallax.y - orbit.y) * pointerDamping;
+        if (!pointer) {
+          const decay = Math.exp(-4 * dt);
+          const travel = (1 - decay) / 4;
+          orbit.yaw += yawVelocity * travel;
+          orbit.pitch += pitchVelocity * travel;
+          yawVelocity *= decay;
+          pitchVelocity *= decay;
+
+          if (now - releasedAt > 300 && Math.abs(delta) > .002) {
+            const speed = Math.abs(delta) / dt;
+            orbit.yaw *= Math.exp(-Math.min(5, 2.6 + speed) * dt);
+            orbit.pitch *= Math.exp(-Math.min(5, 3.4 + speed) * dt);
+          }
+        }
+      }
+      orbit.yaw = clamp(orbit.yaw, -yawLimit, yawLimit);
+      orbit.pitch = clamp(orbit.pitch, -10 * degrees, 14 * degrees);
+    },
     reset() {
       orbit.yaw = orbit.pitch = orbit.x = orbit.y = 0;
-      redraw();
+      parallax.x = parallax.y = yawVelocity = pitchVelocity = 0;
+      invalidate();
     },
   };
 }

@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { gsap } from "gsap";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MouseEvent } from "react";
 import { Hero3DStage } from "./components/hero3d/Hero3DStage";
 import { chapters, projectChapter } from "./components/hero3d/story";
@@ -27,6 +28,7 @@ export function App() {
   const hash = useSyncExternalStore(subscribeToHash, readHash);
   const project = projects.find((entry) => projectHref(entry) === hash);
   const main = useRef<HTMLElement>(null);
+  const triangles = useRef<HTMLElement>(null);
   const story = useRef<StoryController | null>(null);
   const previousProject = useRef<Project | undefined>(undefined);
   const opener = useRef<HTMLAnchorElement | null>(null);
@@ -34,11 +36,12 @@ export function App() {
   const [focusedProject, setFocusedProject] = useState<ProjectId | null>(null);
 
   useLayoutEffect(() => {
+    document.title = site.title;
     const initialHash = readHash();
     const initialProject = projects.find((entry) =>
       projectHref(entry) === initialHash || "#" + projectAnchor(entry) === initialHash);
     const anchor = initialProject ? projectChapter(initialProject.id) : initialHash.slice(1);
-    const controller = attachStory(main.current!, chapters.findIndex(({ id }) => id === anchor));
+    const controller = attachStory(main.current!, chapters.findIndex(({ id }) => id === anchor), triangles.current!);
     story.current = controller;
     return () => {
       controller.dispose();
@@ -46,8 +49,22 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const controller = story.current;
+    if (!controller) return;
+    const scope = gsap.context(() => {}, controller.root);
+    scope.add(() => controller.connectScroll(scope));
+    const media = gsap.matchMedia(controller.root);
+    media.add({ motion: "(prefers-reduced-motion: no-preference)", reduced: "(prefers-reduced-motion: reduce)" }, ({ conditions }) => {
+      controller.setReduced(Boolean(conditions?.reduced));
+    });
+    return () => {
+      media.revert();
+      scope.revert();
+    };
+  }, []);
+
   useLayoutEffect(() => {
-    document.title = project ? project.name + " | " + site.name : site.title;
     let focusFrame: number | undefined;
     if (previousProject.current && !project) {
       const card = document.getElementById(projectAnchor(previousProject.current));
@@ -90,16 +107,15 @@ export function App() {
         event.preventDefault();
         main.current?.focus({ preventScroll: true });
         main.current?.scrollIntoView({ block: "start" });
-      }}>跳到主要内容</a>
+      }}>跳到{site.name}主要内容</a>
       <TopNav />
       <Hero3DStage story={story} project={project?.id ?? null} preview={hoveredProject ?? focusedProject} />
       <main ref={main} id="main-content" className="story" tabIndex={-1}>
         <div className="story-track" aria-hidden="true">
-          {chapters.map(({ id, center }) => <span id={id} key={id} style={{ top: center * 100 + "%" }} />)}
+          {chapters.map(({ id, center }) => <span id={id} key={id} style={{ top: id === "top" ? 0 : center * 100 + "%" }} />)}
         </div>
         <div className="story-pinned">
-          <Overview onOpen={openProject} onHover={setHoveredProject} onFocus={setFocusedProject} />
-          <div className="scroll-hint" lang="en" aria-hidden="true">SCROLL <span>↓</span></div>
+          <Overview triangles={triangles} onOpen={openProject} onHover={setHoveredProject} onFocus={setFocusedProject} />
         </div>
       </main>
       <ProjectView project={project} onClose={closeProject} onOpen={openProject} />

@@ -11,6 +11,10 @@ export function createShaderUniforms() {
     uScanY: { value: 0 },
     uQuilt: { value: 0 },
     uWire: { value: 0 },
+    uWipe: { value: 1 },
+    uRoomFrom: { value: new THREE.Vector3() },
+    uRoomTo: { value: new THREE.Vector3() },
+    uViewport: { value: new THREE.Vector2(1, 1) },
     uPixelRatio: { value: 1 },
     uSignal: { value: signal },
     uEmber: { value: ember },
@@ -26,7 +30,22 @@ const output = `
 
 const luminance = "vec3(0.2126, 0.7152, 0.0722)";
 
-export function createAlloy(uniforms: StageUniforms) {
+const sweep = `
+  uniform float uWipe;
+
+  float sweepDistance(vec2 screen) {
+    return screen.y + 0.30 * (screen.x - 0.5) - mix(-0.28, 1.29, uWipe);
+  }
+
+  vec2 sweepLight(float distanceToWipe) {
+    float gap = abs(distanceToWipe);
+    float edge = 1.0 - smoothstep(0.001, 0.0022 + fwidth(distanceToWipe), gap);
+    float glow = exp(-gap * 59.0);
+    return vec2(edge, glow);
+  }
+`;
+
+export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
   const material = new THREE.MeshPhysicalMaterial({
     color: "#1C1F26",
     metalness: 0.85,
@@ -38,8 +57,9 @@ export function createAlloy(uniforms: StageUniforms) {
 
   material.customProgramCacheKey = () => "sculpture-alloy";
   material.onBeforeCompile = (shader) => {
-    const { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber } = uniforms;
-    Object.assign(shader.uniforms, { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber });
+    const { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber, uWipe, uViewport } = uniforms;
+    Object.assign(shader.uniforms, { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber, uWipe, uViewport });
+    shader.uniforms.uSignalChunk = { value: Number(signalChunk) };
     shader.vertexShader = `
       attribute vec3 barycentric;
       varying vec3 vBarycentric, vSculptWorld;
@@ -51,10 +71,12 @@ export function createAlloy(uniforms: StageUniforms) {
       vSculptWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
     `);
     shader.fragmentShader = `
-      uniform float uLight, uScan, uScanY, uQuilt, uWire;
+      uniform float uLight, uScan, uScanY, uQuilt, uWire, uSignalChunk;
       uniform vec3 uSignal, uEmber;
+      uniform vec2 uViewport;
       varying vec3 vBarycentric, vSculptWorld;
       varying vec2 vMachining;
+      ${sweep}
 
       float cut(float distanceToCut, float width) {
         return 1.0 - smoothstep(width, width + max(fwidth(distanceToCut), 0.001), abs(distanceToCut));
@@ -68,9 +90,12 @@ export function createAlloy(uniforms: StageUniforms) {
         float brushed = 0.5 + 0.5 * sin(vMachining.x * 5500.0 + sin(vMachining.y * 68.0) * 0.4);
         brushed = mix(brushed, 0.5, smoothstep(0.00008, 0.0008, fwidth(vMachining.x)));
         float inlay = cut(vMachining.y - 0.25, 0.010);
-        diffuseColor.rgb *= mix(1.85, 1.08, uLight) * (1.0 - channel * 0.67) * (1.0 - plates * 0.56);
+        diffuseColor.rgb *= mix(1.85, 1.0, uLight) *
+          (1.0 - channel * mix(0.67, 0.45, uLight)) *
+          (1.0 - plates * mix(0.56, 0.38, uLight));
         diffuseColor.rgb *= mix(0.88, 1.1, brushed);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.61, 0.23, 0.09) * mix(0.65, 0.95, uLight), inlay * 0.73);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uSignal * 0.75, uSignalChunk * uQuilt * 0.78);
       `)
       .replace("#include <opaque_fragment>", `
         float slice = vSculptWorld.y - uScanY;
@@ -81,11 +106,14 @@ export function createAlloy(uniforms: StageUniforms) {
         vec3 edgeAA = smoothstep(vec3(0.0), max(fwidth(vBarycentric) * 1.22, vec3(0.001)), vBarycentric);
         float triangleLine = 1.0 - min(min(edgeAA.x, edgeAA.y), edgeAA.z);
         vec3 alloy = outgoingLight * min(1.0, 0.76 / max(dot(outgoingLight, HDR_LUMINANCE), 0.001));
-        vec3 cad = mix(vec3(0.010, 0.017, 0.032), vec3(0.055, 0.078, 0.116), uLight);
-        cad += alloy * 0.19 + triangleLine * mix(vec3(0.20, 0.31, 0.46), vec3(0.30, 0.43, 0.59), uLight) + uEmber * traces * 0.35;
+        vec3 cad = mix(vec3(0.010, 0.017, 0.032), vec3(0.115, 0.147, 0.176), uLight);
+        cad += alloy * 0.19 + triangleLine * mix(vec3(0.20, 0.31, 0.46), vec3(-0.095, -0.124, -0.142), uLight) + uEmber * traces * 0.35;
         outgoingLight = mix(alloy + etched * uEmber, cad, uWire);
         outgoingLight += uSignal * sectionHalo * 0.31 + uEmber * sectionEdge * 4.4;
         outgoingLight += uQuilt * (1.0 - uWire) * triangleLine * vec3(0.041, 0.070, 0.092);
+        outgoingLight += uSignalChunk * uQuilt * uSignal * (0.33 + 0.16 * triangleLine);
+        vec2 wipe = sweepLight(sweepDistance(gl_FragCoord.xy / uViewport));
+        outgoingLight += uEmber * (wipe.x * 2.3 + wipe.y * 0.28);
         #include <opaque_fragment>
       `.replace("HDR_LUMINANCE", luminance));
   };
@@ -197,7 +225,7 @@ export function createPointShader(uniforms: StageUniforms, lattice: boolean) {
         vec4 view = modelViewMatrix * vec4(p, 1.0);
         vHeat = aHeat;
         vDepth = -view.z;
-        gl_PointSize = clamp(uPixelRatio * aSize * 11.0 / max(vDepth, 1.9), 0.9, 7.0);
+        gl_PointSize = uPixelRatio * clamp(aSize * 11.0 / max(vDepth, 1.9), 0.9, mix(5.0, 3.0, uLattice));
         gl_Position = projectionMatrix * view;
       }
     `,
@@ -212,7 +240,7 @@ export function createPointShader(uniforms: StageUniforms, lattice: boolean) {
         vec3 silver = mix(vec3(0.48, 0.67, 0.88), vec3(0.13, 0.24, 0.35), uLight);
         vec3 tint = mix(silver, uEmber * (1.7 + uLattice), smoothstep(0.42, 0.79, vHeat));
         float dustFade = smoothstep(2.0, 6.0, vDepth) * (1.0 - smoothstep(13.0, 28.0, vDepth));
-        float alpha = mix(dustFade * 0.68, uQuilt * 0.92, uLattice);
+        float alpha = mix(dustFade * 0.68 * mix(1.0, 0.5, uLight), uQuilt * 0.92, uLattice);
         gl_FragColor = vec4(tint, alpha * skirt * spark);
         ${output}
       }
@@ -238,22 +266,34 @@ export function createBackdrop(uniforms: StageUniforms) {
     `,
     fragmentShader: `
       uniform vec2 uHotspot;
-      uniform float uLight, uAspect, uScan, uQuilt;
+      uniform float uLight, uAspect;
+      uniform vec3 uEmber, uRoomFrom, uRoomTo;
       varying vec2 vScreen;
+      ${sweep}
       void main() {
         vec2 p = (vScreen - uHotspot) * vec2(uAspect, 1.0);
         float halo = exp(-dot(p * vec2(1.04, 1.42), p) * 5.5);
-        float horizon = exp(-abs(vScreen.y - 0.32) * 9.0);
+        float wipeDistance = sweepDistance(vScreen);
+        vec2 wipe = sweepLight(wipeDistance);
+        vec3 room = mix(uRoomFrom, uRoomTo, 1.0 - smoothstep(-0.105, 0.012, wipeDistance));
+        float horizon = exp(-abs(vScreen.y - mix(0.32, 0.43, room.z)) * 9.0);
         float falloff = smoothstep(0.28, 0.79, length((vScreen - 0.5) * vec2(1.0, 0.82)));
-        float amberAir = exp(-5.8 * length(p - vec2(0.36, -0.34))) * (0.5 + uScan * 0.5);
-        vec3 darkRoom = vec3(0.008, 0.012, 0.020) + halo * vec3(0.064, 0.085, 0.116);
-        darkRoom += horizon * vec3(0.010, 0.016, 0.024) * (0.4 + uQuilt * 0.4);
-        darkRoom += amberAir * vec3(0.102, 0.038, 0.016);
+        float amberAir = exp(-4.0 * length(p - vec2(0.29, -0.27)));
+        vec3 darkRoom = vec3(0.008, 0.009, 0.012) + halo * vec3(0.058, 0.064, 0.074);
+        darkRoom += horizon * vec3(0.009, 0.012, 0.016);
+        darkRoom += room.x * (amberAir * vec3(0.112, 0.032, 0.010) + halo * vec3(0.016, 0.001, -0.008));
+        darkRoom += room.y * halo * vec3(-0.033, -0.014, 0.022);
+        darkRoom += room.z * (0.55 * halo + 0.65 * horizon) * vec3(0.020, 0.034, 0.059);
         darkRoom *= 1.0 - falloff * 0.45;
-        vec3 lightRoom = vec3(0.48, 0.54, 0.63) + halo * vec3(0.27, 0.27, 0.23);
-        lightRoom += horizon * vec3(0.024, 0.031, 0.036) - falloff * 0.13;
+        vec3 lightRoom = vec3(1.02, 1.05, 1.10) + halo * vec3(0.58, 0.57, 0.52);
+        lightRoom += horizon * vec3(0.02, 0.02, 0.02) - falloff * 0.20;
+        lightRoom += room.x * amberAir * vec3(0.11, 0.026, -0.045);
+        lightRoom += room.y * halo * vec3(-0.092, -0.045, -0.009);
+        lightRoom += room.z * horizon * vec3(-0.065, -0.016, 0.021);
         float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
-        gl_FragColor = vec4(mix(darkRoom, lightRoom, uLight) + grain * mix(0.006, 0.012, uLight), 1.0);
+        vec3 light = mix(darkRoom, lightRoom, uLight) + grain * mix(0.006, 0.008, uLight);
+        light += uEmber * (wipe.x * mix(0.66, 2.12, uLight) + wipe.y * mix(0.21, 0.35, uLight));
+        gl_FragColor = vec4(light, 1.0);
         ${output}
       }
     `,
@@ -262,6 +302,40 @@ export function createBackdrop(uniforms: StageUniforms) {
   mesh.frustumCulled = false;
   mesh.renderOrder = -100;
   return mesh;
+}
+
+export function createWordShader(uniforms: StageUniforms, texture: THREE.CanvasTexture) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...uniforms, uWord: { value: texture }, uWordOpacity: { value: 1 } },
+    // Blend in the opaque queue so the word draws between the backdrop and the sculpture.
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    depthWrite: false,
+    vertexShader: `
+      varying vec2 vWord;
+      void main() {
+        vWord = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uWord;
+      uniform float uLight, uWordOpacity;
+      uniform vec2 uViewport;
+      uniform vec3 uEmber;
+      varying vec2 vWord;
+      ${sweep}
+      void main() {
+        float mask = texture2D(uWord, vWord).a;
+        vec2 wipe = sweepLight(sweepDistance(gl_FragCoord.xy / uViewport));
+        vec3 tint = mix(vec3(0.35, 0.40, 0.48), vec3(0.035, 0.048, 0.064), uLight);
+        tint += uEmber * (wipe.x * 1.55 + wipe.y * 0.50);
+        gl_FragColor = vec4(tint, mask * mix(0.19, 0.17, uLight) * uWordOpacity);
+        ${output}
+      }
+    `,
+  });
 }
 
 export function createFloorShader(uniforms: StageUniforms) {
@@ -278,7 +352,7 @@ export function createFloorShader(uniforms: StageUniforms) {
       }
     `,
     fragmentShader: `
-      uniform float uLight, uWire;
+      uniform float uLight, uScan, uWire;
       varying vec2 vFloor;
       float grid(float spacing) {
         vec2 scaled = vFloor / spacing;
@@ -290,7 +364,8 @@ export function createFloorShader(uniforms: StageUniforms) {
         float extent = 1.0 - smoothstep(3.0, 18.0, radius);
         float floorMark = 1.0 - smoothstep(0.008, 0.018 + fwidth(radius), abs(radius - 3.74));
         float groundShadow = exp(-dot(vFloor, vFloor) * 0.22) * mix(0.3, 0.18, uLight);
-        float etched = (grid(0.52) * 0.10 + grid(2.6) * 0.14 + floorMark * 0.17) * extent * mix(0.8, 1.35, uWire);
+        float etched = (grid(0.52) * 0.10 + grid(2.6) * 0.14 + floorMark * 0.17) * extent;
+        etched *= mix(0.06 + 0.13 * uScan, 1.35, uWire);
         vec3 tint = mix(vec3(0.25, 0.43, 0.60), vec3(0.12, 0.23, 0.36), uLight);
         gl_FragColor = vec4(tint * etched / max(etched + groundShadow, 0.001), etched + groundShadow);
         ${output}

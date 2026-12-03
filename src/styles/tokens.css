@@ -4,7 +4,6 @@
   --ground-deep: #05080d;
   --stage-light: #272f3b;
   --stage-ink: #768697;
-  --scrim: #0b1017;
   --glass: rgb(16 22 30 / .76);
   --glass-edge: rgb(212 232 255 / .17);
   --hairline: rgb(212 232 255 / .13);
@@ -23,6 +22,12 @@
   --focus-ring: #ff9c69;
   --page-gutter: clamp(24px, 6.5vw, 108px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --header-top: 26px;
+  --header-height: 59px;
+  --dock-bottom: 23px;
+  --dock-height: 58px;
+  --story-top: calc(var(--header-top) + var(--header-height) + 19px);
+  --story-bottom: calc(var(--dock-bottom) + var(--dock-height) + 15px + var(--safe-bottom));
   --r-pill: 999px;
   --font-chinese: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-ui: "Inter Variable", var(--font-chinese);
@@ -32,14 +37,13 @@
 
 [data-theme="light"] {
   color-scheme: light;
-  --ground: #e7eaee;
-  --ground-deep: #bcc6d1;
-  --stage-light: #f8faff;
+  --ground: #E6E9ED;
+  --ground-deep: #dedfe0;
+  --stage-light: #efefef;
   --stage-ink: #516276;
-  --scrim: #eef2f7;
-  --glass: rgb(243 247 252 / .77);
-  --glass-edge: rgb(255 255 255 / .87);
-  --hairline: rgb(26 44 65 / .18);
+  --glass: rgb(247 248 250 / .62);
+  --glass-edge: rgb(255 255 255 / .92);
+  --hairline: rgb(26 44 65 / .14);
   --subtle: rgb(34 54 77 / .08);
   --control-border: rgb(41 63 87 / .39);
   --text-1: #141e29;
@@ -49,6 +53,23 @@
   --focus-ring: #a63c11;
 }
 
-@media (width < 760px) {
-  :root { --page-gutter: 18px; }
+@media (height < 620px) {
+  :root {
+    --header-top: 12px;
+    --header-height: 52px;
+    --dock-bottom: 12px;
+    --story-top: calc(var(--header-top) + var(--header-height) + 12px);
+    --story-bottom: calc(var(--dock-bottom) + var(--dock-height) + 9px + var(--safe-bottom));
+  }
+}
+
+@media (width < 768px) {
+  :root {
+    --page-gutter: 16px;
+    --header-top: 12px;
+    --header-height: 54px;
+    --dock-bottom: 32px;
+    --story-top: calc(var(--header-top) + var(--header-height) + 12px);
+    --story-bottom: calc(var(--dock-bottom) + var(--dock-height) + 9px + var(--safe-bottom));
+  }
 }

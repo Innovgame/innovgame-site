@@ -1,87 +1,104 @@
 import * as THREE from "three";
-import { chapterIndex, chapters, modeLabels } from "./story";
-import type { SceneInput } from "./story";
+import { chapters, modeLabels, smoothRange } from "./story";
+import type { ChapterIndex, SceneInput, StoryFrame } from "./story";
+import type { StageBox } from "./stageLayout";
 
-const path = new THREE.CatmullRomCurve3([
-  new THREE.Vector3(5.86, 4.24, 7.50),
-  new THREE.Vector3(4.89, 3.26, 8.45),
-  new THREE.Vector3(2.78, 2.12, 8.67),
-  new THREE.Vector3(-0.56, 1.57, 8.61),
-  new THREE.Vector3(-3.54, 0.61, 8.35),
-  new THREE.Vector3(-6.80, 2.69, 6.40),
-  new THREE.Vector3(-7.06, 4.75, 6.85),
-  new THREE.Vector3(-5.11, 8.65, 7.70),
-  new THREE.Vector3(-2.68, 12.59, 9.11),
-]);
-
-const lookPath = new THREE.CatmullRomCurve3([
-  new THREE.Vector3(0, 0, 0),
-  new THREE.Vector3(0.02, 0.09, -0.04),
-  new THREE.Vector3(0.04, 0.13, 0.03),
-  new THREE.Vector3(-0.05, -0.11, 0.32),
-  new THREE.Vector3(-0.20, -0.23, 0.24),
-  new THREE.Vector3(-0.12, 0.10, 0.04),
-  new THREE.Vector3(0.04, -0.02, 0.08),
-  new THREE.Vector3(0.02, -0.08, 0.07),
-  new THREE.Vector3(0, -0.13, 0),
-]);
-
-// Off-axis projection keeps the sculpture opposite the copy through the orbit.
-const framing = new THREE.CatmullRomCurve3([
-  new THREE.Vector3(0.177, 0.024, -0.150),
-  new THREE.Vector3(0.183, 0.006, -0.154),
-  new THREE.Vector3(0.189, -0.025, -0.165),
-  new THREE.Vector3(0.191, -0.033, -0.169),
-  new THREE.Vector3(0.023, -0.044, -0.176),
-  new THREE.Vector3(-0.171, -0.039, -0.174),
-  new THREE.Vector3(-0.162, -0.070, -0.178),
-  new THREE.Vector3(-0.025, -0.158, -0.202),
-  new THREE.Vector3(0, -0.189, -0.229),
-]);
-
-const look = new THREE.Vector3();
-const screen = new THREE.Vector3();
-const spherical = new THREE.Spherical();
-
+type CameraPose = { radius: number; elevation: number; yaw: number; fov: number };
 type Orbit = { yaw: number; pitch: number; x: number; y: number };
 
-export function placeCamera(
-  camera: THREE.PerspectiveCamera, progress: number, width: number, height: number, orbit: Orbit, drawer: number,
-) {
-  const aspect = width / height;
-  const compact = THREE.MathUtils.smoothstep(width, 660, 990);
-  path.getPoint(progress, camera.position);
-  lookPath.getPoint(progress, look);
-  framing.getPoint(progress, screen);
+const intro = { radius: 10.4, elevation: 22, yaw: 18, fov: 36 };
+const wire = { radius: 15.5, elevation: 58, yaw: -24, fov: 50 };
+const cameraPath = [
+  { at: 0, ...intro },
+  { at: .18, ...intro },
+  { at: .32, radius: 5.2, elevation: -4, yaw: -12, fov: 27 },
+  { at: .45, radius: 5.2, elevation: 6, yaw: -23, fov: 27 },
+  { at: .553, radius: 4.4, elevation: 11, yaw: -36, fov: 42 },
+  { at: .59, radius: 6.2, elevation: 14, yaw: -45, fov: 44 },
+  { at: .73, radius: 6.2, elevation: 14, yaw: -52, fov: 44 },
+  { at: .87, ...wire },
+  { at: 1, ...wire },
+];
 
-  spherical.setFromVector3(camera.position.sub(look));
-  spherical.theta += orbit.yaw + orbit.x * 0.042;
-  spherical.phi = THREE.MathUtils.clamp(spherical.phi + orbit.pitch + orbit.y * 0.027, 0.28, 2.06);
-  spherical.radius *= Math.max(1, 0.94 / aspect) * (1 + drawer * 0.12 * (1 - compact));
-  camera.position.setFromSpherical(spherical).add(look);
-  camera.lookAt(look);
+const lerp = THREE.MathUtils.lerp;
+const radians = THREE.MathUtils.degToRad;
+const origin = new THREE.Vector3();
 
-  const x = screen.x * compact;
-  const y = THREE.MathUtils.lerp(screen.z, screen.y, compact) - drawer * 0.038 * (1 - compact);
-  camera.setViewOffset(width, height, -x * width, -y * height, width, height);
-
-  return { x: 0.5 + x, y: 0.5 - y };
+function blendPose(from: CameraPose, to: CameraPose, mix: number): CameraPose {
+  return {
+    radius: lerp(from.radius, to.radius, mix),
+    elevation: lerp(from.elevation, to.elevation, mix),
+    yaw: lerp(from.yaw, to.yaw, mix),
+    fov: lerp(from.fov, to.fov, mix),
+  };
 }
 
-export function storyLook(input: SceneInput, progress: number, reduced: boolean) {
-  const chapter = chapterIndex(progress);
-  const project = input.project ?? (input.mode === "AUTO" ? input.preview : null);
+function samplePose(progress: number) {
+  const next = cameraPath.findIndex(({ at }) => progress <= at);
+  if (next <= 0) return cameraPath[0];
+  const from = cameraPath[next - 1];
+  const to = cameraPath[next];
+  return blendPose(from, to, smoothRange(progress, from.at, to.at));
+}
+
+export function placeCamera(
+  camera: THREE.PerspectiveCamera,
+  pose: CameraPose,
+  width: number,
+  height: number,
+  slot: StageBox,
+  orbit: Orbit,
+  opening: number,
+) {
+  const portrait = Math.min(1.45, Math.max(1, .95 * height / width));
+  const restRadius = pose.radius * portrait;
+  const radius = restRadius * lerp(1.22, 1, opening);
+  const restFov = Math.min(58, pose.fov + 24 * (portrait - 1));
+  camera.fov = Math.min(58, restFov + 6 * (1 - opening));
+  const yaw = radians(pose.yaw - 8 * (1 - opening)) + orbit.yaw + orbit.x * .032;
+  const elevation = radians(pose.elevation + 4 * (1 - opening)) + orbit.pitch - orbit.y * .021;
+  const horizontal = radius * Math.cos(elevation);
+  camera.position.set(horizontal * Math.sin(yaw), radius * Math.sin(elevation), horizontal * Math.cos(yaw));
+  camera.lookAt(origin);
+
+  const x = (slot.left + slot.right) / 2;
+  const y = (slot.top + slot.bottom) / 2;
+  camera.setViewOffset(width, height, width / 2 - x, height / 2 - y, width, height);
+  camera.updateMatrixWorld();
+
+  // The projection of a sphere subtends asin(bound / radius). Keep that
+  // entire circle inside both axes of the DOM slot at every camera angle.
+  const available = Math.max(0, Math.min(slot.right - slot.left, slot.bottom - slot.top) / 2);
+  const focalLength = height / (2 * Math.tan(radians(restFov / 2)));
+  const maxModelRadius = restRadius * available / Math.hypot(focalLength, available);
+  return { x: x / width, y: 1 - y / height, radius, maxModelRadius };
+}
+
+export function storyLook(input: SceneInput, frame: StoryFrame, drawerChapter: ChapterIndex, drawerMix: number) {
+  const scrub = frame.reduced ? chapters[frame.chapter].center : frame.progress;
+  const jump = frame.jump;
+  const mix = jump ? smoothRange(jump.mix, 0, 1) : 0;
+  let pose = jump
+    ? blendPose(samplePose(chapters[jump.from].center), samplePose(chapters[jump.to].center), mix)
+    : samplePose(scrub);
+  if (drawerMix > 0) pose = blendPose(pose, samplePose(chapters[drawerChapter].center), drawerMix);
+
+  const previewChapter = input.preview === "f3mf" ? 1 : input.preview === "mqlt" ? 2 : -1;
+  const project = input.project ?? (input.mode === "AUTO" && !jump && previewChapter === frame.chapter ? input.preview : null);
   const mode = project ? project === "f3mf" ? "3MF" : "MQLT" : input.mode;
-  const scrub = reduced ? chapters[chapter].pose : progress;
-  const camera = input.project ? input.project === "f3mf" ? chapters[1].pose : chapters[2].pose : scrub;
   if (mode !== "AUTO") {
-    return { camera, scan: Number(mode === "3MF"), quilt: Number(mode === "MQLT"), wire: Number(mode === "WIRE"), label: modeLabels[mode] };
+    return {
+      pose, scan: Number(mode === "3MF"), quilt: Number(mode === "MQLT"), wire: Number(mode === "WIRE"),
+      room: mode === "3MF" ? 1 : mode === "MQLT" ? 2 : 3, label: modeLabels[mode],
+    };
   }
 
-  const ramp = THREE.MathUtils.smoothstep;
-  const scan = (0.26 + 0.74 * ramp(scrub, 0.12, 0.32)) * (1 - ramp(scrub, 0.45, 0.57));
-  const quilt = ramp(scrub, 0.43, 0.63) * (1 - ramp(scrub, 0.73, 0.895));
-  const wire = ramp(scrub, 0.76, 0.963);
-  const label = chapter === 0 ? "TOPOLOGY CORE" : modeLabels[chapter === 1 ? "3MF" : chapter === 2 ? "MQLT" : "WIRE"];
-  return { camera, scan, quilt, wire, label };
+  const scan = (p: number) => (.22 + .78 * smoothRange(p, .15, .32)) * (1 - smoothRange(p, .45, .56));
+  const quilt = (p: number) => smoothRange(p, .49, .59) * (1 - smoothRange(p, .73, .86));
+  const wireAmount = (p: number) => smoothRange(p, .74, .87);
+  const sample = (channel: (p: number) => number) => jump
+    ? lerp(channel(chapters[jump.from].center), channel(chapters[jump.to].center), mix)
+    : channel(scrub);
+  const label = frame.chapter === 0 ? "TOPOLOGY CORE" : modeLabels[chapters[frame.chapter].label];
+  return { pose, scan: sample(scan), quilt: sample(quilt), wire: sample(wireAmount), room: frame.chapter, label };
 }

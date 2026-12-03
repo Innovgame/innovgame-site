@@ -1,100 +1,93 @@
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import { chapterIndex, chapters, panelReveal, unit } from "./story";
-import type { StoryFrame } from "./story";
+import { chapterIndex, chapters, panelOpacity, smoothRange, unit } from "./story";
+import type { ChapterIndex, StoryFrame, StoryJump } from "./story";
 
 gsap.registerPlugin(ScrollTrigger);
 
+const formatCount = new Intl.NumberFormat("en-US");
 const settle = 0.0001;
-const openingDuration = 900;
-const readyDeadline = 1200;
-
-// Invert the time axis of cubic-bezier(.16,.84,.24,1).
-function openingEase(time: number) {
-  let lo = 0;
-  let hi = 1;
-  for (let iteration = 0; iteration < 12; iteration++) {
-    const t = (lo + hi) * 0.5;
-    const u = 1 - t;
-    const x = 3 * u * u * t * .16 + 3 * u * t * t * .24 + t ** 3;
-    if (x < time) lo = t;
-    else hi = t;
-  }
-  const t = (lo + hi) * 0.5;
-  const u = 1 - t;
-  return 3 * u * u * t * .84 + 3 * u * t * t + t ** 3;
-}
 
 export type StoryController = ReturnType<typeof attachStory>;
 
-export function attachStory(root: HTMLElement, initialChapter: number) {
+export function attachStory(root: HTMLElement, initialChapter: number, readout: HTMLElement) {
   const panels = Array.from(root.querySelectorAll<HTMLElement>("[data-story-act]"));
-  const setters = panels.map((panel) => ({
-    opacity: gsap.quickSetter(panel, "opacity"),
-    transform: gsap.quickSetter(panel, "transform"),
-    children: [1, 2, 3].map((level) => gsap.quickSetter(panel, "--enter-" + level)),
-  }));
-  const pinned = root.querySelector<HTMLElement>(".story-pinned")!;
+  const track = root.querySelector<HTMLElement>(".story-track")!;
   const hint = root.querySelector<HTMLElement>(".scroll-hint")!;
-  let reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const events = new AbortController();
   const { signal } = events;
   const listeners = new Set<(frame: StoryFrame) => void>();
   let range = 1;
+  let reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function measure() {
     range = Math.max(1, root.offsetHeight - document.documentElement.clientHeight);
+    track.style.height = range + "px";
+  }
+
+  function scrollPosition(index: number, center = false) {
+    return index === 0 && !center ? 0 : chapters[index].center;
   }
 
   measure();
-  if (initialChapter >= 0) window.scrollTo({ top: chapters[initialChapter].center * range, behavior: "instant" });
+  if (initialChapter >= 0) window.scrollTo({ top: scrollPosition(initialChapter) * range, behavior: "instant" });
   let target = unit(window.scrollY / range);
   let progress = target;
   let renderedProgress = NaN;
   let renderedJump: typeof jump;
   let renderedReduced: boolean | undefined;
-  let frame: number | undefined;
+  let request: number | undefined;
   let lastTime = 0;
-  let jump: { from: number; to: number; destination: number } | undefined;
-  let openingAt: number | undefined;
+  let disposed = false;
+  let jump: { start: number; destination: number; from: ChapterIndex; to: ChapterIndex; opacity: number } | undefined;
+
+  let introEligible = !reduced && window.scrollY < 10;
+  const opening = { value: introEligible ? 0 : 1 };
   let openingTimeline: gsap.core.Timeline | undefined;
-  const openingPose = { value: 1 };
   let introTimer: number | undefined;
-  let hintTimer: number | undefined;
-  let hasLeftTop = target > .008;
+  let triangles: number | undefined;
+  let context: gsap.Context | undefined;
 
   function invalidate() {
-    if (frame === undefined && !document.hidden) frame = requestAnimationFrame(tick);
+    if (request === undefined && !disposed && !document.hidden) request = requestAnimationFrame(tick);
+  }
+
+  function revealIntroCopy() {
+    window.clearTimeout(introTimer);
+    root.removeAttribute("data-intro");
+  }
+
+  if (introEligible) {
+    root.setAttribute("data-intro", "pending");
+    introTimer = window.setTimeout(revealIntroCopy, 1200);
   }
 
   function finishIntro() {
-    openingAt = undefined;
-    openingPose.value = 1;
-    openingTimeline?.revert();
+    introEligible = false;
+    revealIntroCopy();
+    const timeline = openingTimeline;
     openingTimeline = undefined;
-    clearTimeout(introTimer);
-    delete pinned.dataset.intro;
+    timeline?.revert();
+    opening.value = 1;
+    if (triangles !== undefined) readout.textContent = formatCount.format(triangles);
+    invalidate();
   }
 
-  if (!reduced && window.scrollY < 10 && performance.now() < readyDeadline) {
-    pinned.dataset.intro = "pending";
-    introTimer = window.setTimeout(finishIntro, readyDeadline - performance.now());
-  }
-
-  function paintPanels(chapter: number) {
+  function paintPanels(chapter: ChapterIndex, transition: StoryJump | undefined) {
     if (renderedProgress === progress && renderedJump === jump && renderedReduced === reduced) return;
     panels.forEach((panel, index) => {
-      const segment = chapters[index];
-      const enter = panelReveal(progress, segment);
-      const exit = progress > segment.leave ? unit((progress - segment.leave) / (segment.end - segment.leave)) ** 3 : 0;
-      const omitted = jump && index !== jump.from && index !== jump.to;
-      const opacity = omitted ? 0 : reduced ? Number(index === chapter) : enter * (1 - exit);
-      const { opacity: setOpacity, transform, children } = setters[index];
-      setOpacity(opacity.toFixed(4));
-      // A full transform string keeps the scroll-derived pose outside GSAP's tween cache.
-      panel.style.transform = reduced ? "none" : "translate3d(0," + (28 * (1 - enter) - 20 * exit).toFixed(2) + "px,0)";
-      void transform;
-      children.forEach((set, level) => set(reduced ? 1 : panelReveal(progress, segment, (level + 1) * .012).toFixed(4)));
+      let opacity = panelOpacity(progress, index as ChapterIndex);
+      if (jump && transition) {
+        const { from, to, mix } = transition;
+        opacity = index === from ? jump.opacity * (1 - smoothRange(mix, 0, .49)) :
+          index === to ? smoothRange(mix, .51, 1) : 0;
+      }
+      if (reduced) opacity = Number(index === chapter);
+      panel.style.opacity = opacity.toFixed(4);
+
+      const exiting = transition ? index === transition.from : progress > chapters[index].leave;
+      const offset = reduced ? 0 : (1 - opacity) * (exiting ? -8 : 8);
+      panel.style.setProperty("--panel-offset", offset.toFixed(2) + "px");
       const interactive = opacity > .5;
       if (panel.hasAttribute("data-interactive") !== interactive) panel.toggleAttribute("data-interactive", interactive);
     });
@@ -103,56 +96,40 @@ export function attachStory(root: HTMLElement, initialChapter: number) {
     renderedReduced = reduced;
   }
 
-  function paintHint() {
-    if (progress > .008) hasLeftTop = true;
-    if (reduced || progress > .008 || (hasLeftTop && window.scrollY >= 10)) {
-      hint.removeAttribute("data-visible");
-      clearTimeout(hintTimer);
-      hintTimer = undefined;
-    } else if (!hasLeftTop) {
-      hint.setAttribute("data-visible", "");
-    } else if (!hint.hasAttribute("data-visible") && hintTimer === undefined) {
-      hintTimer = window.setTimeout(() => {
-        hintTimer = undefined;
-        if (!reduced && progress <= .008 && window.scrollY < 10) hint.setAttribute("data-visible", "");
-      }, 4000);
-    }
-  }
-
   function tick(now: number) {
-    frame = undefined;
+    request = undefined;
     const dt = lastTime ? Math.min((now - lastTime) / 1000, .1) : 1 / 60;
     lastTime = now;
     const previous = progress;
     progress = reduced || Math.abs(target - progress) < settle
       ? target
       : target + (progress - target) * Math.exp(-7 * dt);
-    if (jump && Math.abs(progress - jump.destination) < .002 && Math.abs(target - jump.destination) < .002) jump = undefined;
+    if (jump && progress === target && Math.abs(target - jump.destination) < .002) jump = undefined;
 
-    if (openingAt !== undefined) {
-      const elapsed = now - openingAt;
-      if (reduced || elapsed >= openingDuration) finishIntro();
-      else openingTimeline?.time(Math.max(0, elapsed) / 1000);
-    }
-    const chapter = chapterIndex(progress);
-    paintPanels(chapter);
-    paintHint();
-    const state = { now, dt, progress, delta: progress - previous, chapter, reduced, jumping: !!jump, opening: openingPose.value };
+    const transition = jump && {
+      from: jump.from, to: jump.to, mix: unit((progress - jump.start) / (jump.destination - jump.start)),
+    };
+    const chapter = transition ? (transition.mix < .5 ? transition.from : transition.to) : chapterIndex(progress);
+    paintPanels(chapter, transition);
+    if (hint.hasAttribute("data-visible") !== (progress <= .008)) hint.toggleAttribute("data-visible", progress <= .008);
+    const state = { now, dt, progress, delta: progress - previous, chapter, reduced, jump: transition, opening: opening.value };
     for (const listener of listeners) listener(state);
-    if (progress !== target || openingAt !== undefined) invalidate();
+    if (progress !== target || openingTimeline) invalidate();
   }
 
   function syncScroll(position = unit(window.scrollY / range)) {
     target = position;
-    if (window.scrollY >= 10 && pinned.dataset.intro === "pending") finishIntro();
+    if (window.scrollY >= 10 && introEligible) finishIntro();
     invalidate();
   }
 
-  function goTo(index: number) {
-    const destination = chapters[index].center;
+  function goTo(index: number, center = false) {
+    const destination = scrollPosition(index, center);
+    const from = chapterIndex(progress);
     jump = !reduced && Math.abs(destination - progress) > .3
-      ? { from: chapterIndex(progress), to: index, destination }
+      ? { start: progress, destination, from, to: index as ChapterIndex, opacity: panelOpacity(progress, from) }
       : undefined;
+    finishIntro();
     window.scrollTo({ top: destination * range, behavior: reduced ? "instant" : "smooth" });
     syncScroll();
   }
@@ -179,31 +156,34 @@ export function attachStory(root: HTMLElement, initialChapter: number) {
   root.addEventListener("focusin", (event) => {
     const panel = (event.target as Element).closest<HTMLElement>("[data-story-act]");
     if (!panel) return;
-    if (pinned.dataset.intro === "pending") finishIntro();
+    if (introEligible) finishIntro();
     const index = panels.indexOf(panel);
-    if (!panel.hasAttribute("data-interactive") && jump?.to !== index) goTo(index);
+    if (!panel.hasAttribute("data-interactive") && jump?.to !== index) goTo(index, true);
   }, { signal });
 
   window.addEventListener("scrollend", endJump, { signal });
+  window.addEventListener("wheel", endJump, { signal, passive: true });
+  window.addEventListener("touchstart", endJump, { signal, passive: true });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      frame = undefined;
+      if (request !== undefined) cancelAnimationFrame(request);
+      request = undefined;
       lastTime = 0;
     } else {
       syncScroll();
     }
   }, { signal });
 
-  paintPanels(chapterIndex(progress));
+  paintPanels(chapterIndex(progress), undefined);
   invalidate();
 
   return {
+    root,
     goTo,
     invalidate,
-    connectScroll() {
-      // The CSS sticky layer owns pinning. ScrollTrigger samples native scroll, then both
-      // the panels and the scene consume the same time-based damping in tick().
+    connectScroll(scope: gsap.Context) {
+      context = scope;
+      // Sticky layout pins the scene while ScrollTrigger samples native scroll.
       ScrollTrigger.create({
         trigger: root,
         start: "top top",
@@ -216,7 +196,9 @@ export function attachStory(root: HTMLElement, initialChapter: number) {
       reduced = value;
       if (reduced) {
         finishIntro();
+        if (jump) window.scrollTo({ top: jump.destination * range, behavior: "instant" });
         jump = undefined;
+        syncScroll();
       }
       invalidate();
     },
@@ -225,28 +207,38 @@ export function attachStory(root: HTMLElement, initialChapter: number) {
       invalidate();
       return () => { listeners.delete(listener); };
     },
-    beginIntro(now: number) {
-      if (pinned.dataset.intro === "pending" && !reduced && window.scrollY < 10 && now <= readyDeadline) {
-        clearTimeout(introTimer);
-        openingAt = now;
-        pinned.dataset.intro = "playing";
-        openingPose.value = 0;
-        openingTimeline = gsap.timeline({ paused: true });
-        openingTimeline
-          .to(openingPose, { value: 1, duration: .9, ease: openingEase }, 0)
-          .fromTo(pinned.querySelectorAll(".hero-copy > *"), { opacity: 0, y: 14 }, {
-            opacity: 1, y: 0, duration: .4, stagger: .08, ease: "power3.out", immediateRender: true,
-          }, .18);
-        invalidate();
-      } else {
+    beginIntro(total: number) {
+      triangles = total;
+      readout.parentElement?.setAttribute("data-ready", "");
+      if (!context || !introEligible || reduced || window.scrollY >= 10) {
         finishIntro();
+        return;
       }
+
+      const reveal = root.hasAttribute("data-intro");
+      revealIntroCopy();
+      const count = { value: 0 };
+      readout.textContent = "0";
+      context.add(() => {
+        openingTimeline = gsap.timeline({ onComplete: finishIntro });
+        openingTimeline.to(opening, { value: 1, duration: .9, ease: "power3.out" }, 0);
+        if (reveal) {
+          openingTimeline.fromTo(root.querySelectorAll(".hero-intro-item"), { opacity: 0, y: 10 }, {
+            opacity: 1, y: 0, duration: .46, stagger: .065, ease: "power3.out",
+          }, .11);
+        }
+        openingTimeline.to(count, {
+          value: total, duration: .66, ease: "power3.out",
+          onUpdate: () => { readout.textContent = formatCount.format(Math.round(count.value)); },
+        }, .21);
+      });
+      invalidate();
     },
     finishIntro,
     dispose() {
+      disposed = true;
       events.abort();
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      clearTimeout(hintTimer);
+      if (request !== undefined) cancelAnimationFrame(request);
       finishIntro();
       listeners.clear();
     },

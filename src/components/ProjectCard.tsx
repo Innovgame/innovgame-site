@@ -13,7 +13,7 @@ type ProjectCardProps = {
 
 function Pipeline({ stages }: { stages: readonly PipelineStage[] }) {
   return (
-    <ol className="pipeline font-mono" aria-label="处理管线" role="list">
+    <ol className="pipeline" aria-label="处理管线" role="list">
       {stages.map((stage) => (
         <li key={stage.label}>
           <span aria-hidden="true" className="pipeline-segment" data-tone={stage.tone} />
@@ -52,7 +52,7 @@ export function ProjectCard({ project, onOpen, onHover, onFocus }: ProjectCardPr
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) onFocus(null); }}
     >
       <div className="card-meta">
-        <span className="dial-type code-badge">{project.subtitle}</span>
+        <span className="code-badge project-kind">{project.subtitle}</span>
         <span className="dial-type license-badge" lang="en">{project.license}</span>
       </div>
       <Title id={titleId} className="project-card-title" lang="en">{project.name}</Title>

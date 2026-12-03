@@ -7,7 +7,7 @@ export function ContactDock() {
   return (
     <section className="contact-card graphite" aria-labelledby="contact-title">
       <div>
-        <h2 id="contact-title" className="section-title">合作交流或技术探讨，从 GitHub 开始。</h2>
+        <h2 id="contact-title" className="section-title"><span>合作交流或技术探讨，</span><wbr />从 GitHub 开始。</h2>
         <p className="contact-url select-all font-mono" lang="en">{site.githubLabel}</p>
       </div>
       <div className="contact-actions">

@@ -1,7 +1,9 @@
 import { Move, RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
+import { site } from "../../data/site";
 import type { ProjectId } from "../../data/site";
+import { createStageLayout, wordWidth } from "./stageLayout";
 import type { StageController } from "./stageScene";
 import { chapters, modeLabels, modes } from "./story";
 import type { DisplayMode, SceneInput } from "./story";
@@ -69,12 +71,12 @@ export function Hero3DStage({ project, preview, story }: {
   const chapterRef = useRef(0);
   const stage = useRef<StageController | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
+  const fallback = useRef<HTMLDivElement>(null);
   const callout = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLElement>(null);
   const bearing = useRef<HTMLSpanElement>(null);
   const readout = useRef<HTMLSpanElement>(null);
   const engine = useRef<HTMLSpanElement>(null);
-  const triangles = useRef<HTMLElement>(null);
   const vertices = useRef<HTMLElement>(null);
   const chunks = useRef<HTMLElement>(null);
   const selected = modes.indexOf(mode);
@@ -88,9 +90,12 @@ export function Hero3DStage({ project, preview, story }: {
     const host = canvas.current;
     const pin = callout.current;
     const timeline = story.current;
-    if (!host || !pin || !timeline) return;
+    const stillImage = fallback.current;
+    if (!host || !pin || !timeline || !stillImage) return;
     let active = true;
+    let webglReady = false;
     let controller: StageController | undefined;
+    const fallbackLayout = createStageLayout(timeline.root);
 
     let railProgress = NaN;
     const unsubscribe = timeline.subscribe((frame) => {
@@ -103,11 +108,25 @@ export function Hero3DStage({ project, preview, story }: {
         setChapter(frame.chapter);
       }
       controller?.draw(frame, input.current);
+      if (!webglReady) {
+        const { sculpture, word, wordOpacity } = fallbackLayout(frame, input.current.project);
+        const px = (value: number) => value.toFixed(2) + "px";
+        stillImage.style.setProperty("--fallback-x", px((sculpture.left + sculpture.right) / 2));
+        stillImage.style.setProperty("--fallback-y", px((sculpture.top + sculpture.bottom) / 2));
+        stillImage.style.setProperty("--fallback-size", px(Math.min(sculpture.right - sculpture.left, sculpture.bottom - sculpture.top)));
+        stillImage.style.setProperty("--fallback-word-x", px((word.left + word.right) / 2));
+        stillImage.style.setProperty("--fallback-word-y", px((word.top + word.bottom) / 2));
+        stillImage.style.setProperty("--fallback-word-size", px(wordWidth(word) * .46));
+        stillImage.style.setProperty("--fallback-word-opacity", wordOpacity.toFixed(3));
+      }
     });
 
     function unavailable() {
       if (!active) return;
-      timeline.finishIntro();
+      webglReady = false;
+      controller = undefined;
+      stage.current = null;
+      timeline?.finishIntro();
       setStatus("unavailable");
     }
 
@@ -117,10 +136,11 @@ export function Hero3DStage({ project, preview, story }: {
         controller = mountStage(host, pin, timeline, {
           ready(stats) {
             if (!active) return;
+            webglReady = true;
             if (engine.current) engine.current.textContent = "WEBGL2 · THREE r" + stats.revision;
-            if (triangles.current) triangles.current.textContent = formatCount.format(stats.triangles);
             if (vertices.current) vertices.current.textContent = formatCount.format(stats.vertices);
             if (chunks.current) chunks.current.textContent = formatCount.format(stats.chunks);
+            timeline.beginIntro(stats.triangles);
             setStatus("ready");
           },
           readout(label, azimuth, elevation) {
@@ -161,11 +181,14 @@ export function Hero3DStage({ project, preview, story }: {
   return (
     <>
       <div className="full-stage" data-status={status} data-chapter={chapter} aria-hidden="true">
-        <div className="stage-fallback"><StaticSculpture /></div>
+        <div ref={fallback} className="stage-fallback">
+          <span className="stage-fallback-word">{site.owner}</span>
+          <StaticSculpture />
+        </div>
         <div ref={canvas} className="stage-canvas" />
       </div>
 
-      <div className="viewfinder" data-status={status}>
+      <div className="viewfinder" data-status={status} data-chapter={chapter}>
         <div className="viewfinder-frame" aria-hidden="true">
           <i /><i /><i /><i />
           <div className="viewfinder-ruler" />
@@ -176,7 +199,6 @@ export function Hero3DStage({ project, preview, story }: {
         <div className="viewport-data" lang="en">
           <span ref={engine} />
           <dl aria-label="核心雕塑几何">
-            <div><dt>TRIS</dt><dd ref={triangles} /></div>
             <div><dt>VERTS</dt><dd ref={vertices} /></div>
             <div><dt>CHUNKS</dt><dd ref={chunks} /></div>
           </dl>
@@ -185,7 +207,7 @@ export function Hero3DStage({ project, preview, story }: {
           <span ref={bearing} />
           <span className="viewport-drag"><Move size={13} strokeWidth={1.5} /> DRAG</span>
         </div>
-        {status === "unavailable" && <p className="sr-only" role="status">3D 视口不可用，已显示静态雕塑。</p>}
+        {status === "unavailable" && <p className="sr-only" role="status">{site.name}已切换为静态雕塑展示。</p>}
       </div>
 
       <div ref={callout} className="callout-pin" aria-hidden="true" lang="en">
@@ -195,10 +217,7 @@ export function Hero3DStage({ project, preview, story }: {
             <path pathLength="1" />
           </svg>
         </div>
-        <div className="callout-label">
-          <span className="callout-title" />
-          <span className="callout-detail" />
-        </div>
+        <span className="callout-label" />
       </div>
 
       <nav ref={rail} className="chapter-rail" aria-label="镜头章节">

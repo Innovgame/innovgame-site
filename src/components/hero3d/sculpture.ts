@@ -38,7 +38,7 @@ function sculptedRing(index: number) {
   });
 }
 
-function createChunks(material: THREE.MeshPhysicalMaterial) {
+function createChunks(uniforms: Uniforms) {
   const positions = Array.from({ length: lengthSteps }, (_, index) => sculptedRing(index));
   const next = (i: number, size: number) => (i + 1) % size;
   const previous = (i: number, size: number) => (i + size - 1) % size;
@@ -94,7 +94,8 @@ function createChunks(material: THREE.MeshPhysicalMaterial) {
 
   const boundary = new THREE.LineBasicMaterial({ color: "#C5DFEF", transparent: true, opacity: 0, depthWrite: false });
   const bounding = new THREE.LineBasicMaterial({ color: "#9AD9EE", transparent: true, opacity: 0, depthWrite: false });
-  const chunks = buckets.filter(({ area }) => area > 0).map((bucket) => {
+  const chunks = buckets.flatMap((bucket, index) => {
+    if (!bucket.area) return [];
     const centroid = bucket.centroid.divideScalar(bucket.area);
     const barycentric = new Float32Array(bucket.positions.length);
     for (let i = 0; i < barycentric.length; i += 9) barycentric[i] = barycentric[i + 4] = barycentric[i + 8] = 1;
@@ -105,6 +106,7 @@ function createChunks(material: THREE.MeshPhysicalMaterial) {
     geometry.setAttribute("barycentric", new THREE.BufferAttribute(barycentric, 3));
     geometry.translate(-centroid.x, -centroid.y, -centroid.z);
     geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
     const bounds = geometry.boundingBox!;
     const size = bounds.getSize(new THREE.Vector3()).addScalar(0.044);
     const box = new THREE.BoxGeometry(size.x, size.y, size.z);
@@ -114,9 +116,15 @@ function createChunks(material: THREE.MeshPhysicalMaterial) {
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 27), boundary);
     edges.scale.setScalar(1.001);
     const part = new THREE.Group();
+    const material = createAlloy(uniforms, index === 3);
+    const surface = new THREE.Mesh(geometry, material);
     part.position.copy(centroid);
-    part.add(new THREE.Mesh(geometry, material), edges, cage);
-    return { part, centroid, direction: centroid.clone().normalize(), cage, edges };
+    part.add(surface, edges, cage);
+    return [{
+      index, part, surface, material, centroid, direction: centroid.clone().normalize(), cage, edges,
+      radius: geometry.boundingSphere!.radius + geometry.boundingSphere!.center.length(),
+      cageRadius: bounds.getCenter(new THREE.Vector3()).length() + size.length() / 2,
+    }];
   });
 
   const triangles = buckets.reduce((total, bucket) => total + bucket.positions.length / 9, 0);
@@ -275,8 +283,7 @@ export function createDust(uniforms: Uniforms) {
 export function createSculpture(uniforms: Uniforms) {
   const group = new THREE.Group();
   const shell = new THREE.Group();
-  const alloy = createAlloy(uniforms);
-  const { chunks, boundary, bounding, triangles, vertices } = createChunks(alloy);
+  const { chunks, boundary, bounding, triangles, vertices } = createChunks(uniforms);
   shell.add(...chunks.map(({ part }) => part));
   group.add(shell);
 
@@ -297,11 +304,10 @@ export function createSculpture(uniforms: Uniforms) {
   const lattice = new THREE.Points(latticeGeometry(), createPointShader(uniforms, true));
   group.add(lattice);
   const scan = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 6.2).rotateX(-Math.PI / 2), createScanShader(uniforms));
-  scan.renderOrder = 1;
   group.add(scan);
 
   const darkAlloy = new THREE.Color("#1C1F26");
-  const lightAlloy = new THREE.Color("#D8DDE6");
+  const lightAlloy = new THREE.Color("#A9AEB5");
   const darkRing = new THREE.Color("#546980");
   const lightRing = new THREE.Color("#8292A6");
   const darkTicks = new THREE.Color("#A6BDD2");
@@ -309,21 +315,33 @@ export function createSculpture(uniforms: Uniforms) {
   const cadTicks = new THREE.Color("#E0EFFB");
   const darkCage = new THREE.Color("#A6D9EC");
   const lightCage = new THREE.Color("#48819B");
+  const highlight = chunks.find(({ index }) => index === 3)!;
+  const pickables: THREE.Mesh[] = [];
+  group.traverse((part) => {
+    part.renderOrder = 2;
+    if (part instanceof THREE.Mesh && part !== scan) pickables.push(part);
+  });
 
   function update(time: number, progress: number) {
     const { uLight, uQuilt, uWire, uScan, uScanY } = uniforms;
     const light = uLight.value, quilt = uQuilt.value, wire = uWire.value, scanAmount = uScan.value;
-    alloy.color.copy(darkAlloy).lerp(lightAlloy, light);
-    alloy.envMapIntensity = THREE.MathUtils.lerp(1.28, 0.86, light);
     shell.rotation.set(1.03 - quilt * 0.20, -0.34 + time * 0.108 + progress * 0.42, -0.29 + quilt * 0.24);
-    const separation = quilt * 0.92;
-    for (const { part, centroid, direction, cage, edges } of chunks) {
+    const separation = quilt * 2.0;
+    let bound = Math.max(3.59, Math.hypot(2.92, uScanY.value) * Number(scanAmount > .015));
+    for (const { part, material, centroid, direction, cage, edges, radius, cageRadius } of chunks) {
+      material.color.copy(darkAlloy).lerp(lightAlloy, light);
+      material.metalness = THREE.MathUtils.lerp(.85, .70, light);
+      material.roughness = THREE.MathUtils.lerp(.22, .34, light);
+      material.clearcoat = THREE.MathUtils.lerp(1, .55, light);
+      material.clearcoatRoughness = THREE.MathUtils.lerp(.12, .20, light);
+      material.envMapIntensity = THREE.MathUtils.lerp(1.1, .85, light);
       const assembly = THREE.MathUtils.smoothstep(scanAmount, 0.42, 1) * 0.033 *
         Math.exp(-Math.abs(centroid.y - uScanY.value) * 1.8);
       part.position.copy(centroid).addScaledVector(direction, separation + assembly);
       part.rotation.set(direction.z * separation * 0.14, direction.x * separation * 0.18, direction.y * separation * -0.17);
       cage.visible = quilt > 0.02;
       edges.visible = quilt + wire > 0.02;
+      bound = Math.max(bound, part.position.length() + (cage.visible ? cageRadius : radius));
     }
     boundary.opacity = Math.max(quilt * 0.49, wire * 0.83);
     bounding.opacity = quilt * 0.32;
@@ -343,7 +361,37 @@ export function createSculpture(uniforms: Uniforms) {
     crystal.scale.setScalar(1 + Math.sin(time * 2.2) * 0.045 + quilt * 0.22);
     scan.position.y = uScanY.value;
     scan.visible = scanAmount > 0.015;
+    return bound;
   }
 
-  return { group, triangles, vertices, chunks: chunks.length, update };
+  const world = new THREE.Vector3();
+  function fadeNearChunks(camera: THREE.PerspectiveCamera) {
+    const separating = uniforms.uQuilt.value > .025;
+    for (const { part, surface, material, radius, cage, edges } of chunks) {
+      world.setFromMatrixPosition(part.matrixWorld);
+      const nearest = world.distanceTo(camera.position) - radius * group.scale.x;
+      const alpha = separating ? THREE.MathUtils.smoothstep(nearest, 1.4, 2.2) : 1;
+      material.opacity = alpha;
+      const fading = alpha < .999;
+      if (material.transparent !== fading) {
+        material.transparent = fading;
+        material.depthWrite = !fading;
+        material.needsUpdate = true;
+      }
+      surface.visible = alpha > .002;
+      cage.visible &&= alpha > .5;
+      edges.visible &&= alpha > .5;
+    }
+  }
+
+  function pinPosition(chapter: 1 | 2 | 3, target: THREE.Vector3, time: number) {
+    if (chapter === 1) {
+      const angle = time * 1.25;
+      return scan.localToWorld(target.set(2.77 * Math.cos(angle), 0, 2.77 * Math.sin(angle)));
+    }
+    if (chapter === 2) return target.setFromMatrixPosition(highlight.part.matrixWorld);
+    return gimbal.primary.localToWorld(target.set(3.09, .008, 0));
+  }
+
+  return { group, triangles, vertices, chunks: chunks.length, update, fadeNearChunks, pinPosition, pickables, signalSurface: highlight.surface };
 }
