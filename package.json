@@ -1,11 +1,25 @@
 {
   "name": "innovgame-site",
   "version": "0.1.0",
+  "description": "橙子的技术小栈 — 全栈开发者 & Web 3D 开源作品集",
+  "license": "MIT",
+  "author": "Innovgame",
+  "homepage": "https://github.com/Innovgame/innovgame-site#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Innovgame/innovgame-site.git"
+  },
+  "keywords": ["portfolio", "personal-site", "web3d", "threejs", "gsap", "react", "typescript", "vite", "tailwindcss"],
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=10"
+  },
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },

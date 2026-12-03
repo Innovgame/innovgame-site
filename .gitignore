@@ -1,5 +1,11 @@
 node_modules/
 dist/
 *.local
-__pycache__/
-*.py[cod]
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+*.log
+coverage/
+.vite/
