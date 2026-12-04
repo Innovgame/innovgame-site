@@ -1,6 +1,7 @@
 import * as THREE from "three";
-import type { ProjectSceneMode } from "../../data/site";
-import { createAlloy, createCrystalShader, createPointShader, createScanShader } from "./shaders";
+import { defaultMqltDemo } from "./story";
+import type { DisplayMode, SceneInput } from "./story";
+import { createAlloy, createChunkEdgesMaterial, createCrystalShader, createPointShader, createScanShader } from "./shaders";
 import type { createShaderUniforms } from "./shaders";
 
 type Uniforms = ReturnType<typeof createShaderUniforms>;
@@ -12,6 +13,17 @@ const latticeStep = 0.275;
 const quantizationStep = latticeStep / 1024;
 const signal = new THREE.Color("#F26A2E");
 const hot = new THREE.Color("#FF8A4C");
+const minimumSize = new THREE.Vector3(0.0001, 0.0001, 0.0001);
+const partColors = [
+  ["#E85D26", "#C94814"],
+  ["#3B7DD8", "#2B62B0"],
+  ["#2A9D8F", "#1E7E72"],
+  ["#E09F3E", "#B87A1E"],
+  ["#8FA3B8", "#64788E"],
+  ["#D96B52", "#B54C35"],
+  ["#6366C2", "#4A4DA3"],
+  ["#5E9E78", "#3E7C58"],
+].map(([dark, light]) => [new THREE.Color(dark), new THREE.Color(light)]);
 
 function knotPath(u: number) {
   const radius = 1.55 + 0.64 * Math.cos(3 * u);
@@ -61,10 +73,12 @@ function createChunks(uniforms: Uniforms) {
   for (const slice of positions) {
     for (const point of slice) point.set(snap(point.x), snap(point.y), snap(point.z));
   }
+  const vertexMask = new Uint8Array(lengthSteps * crossSteps);
   const buckets = Array.from({ length: 8 }, () => ({
     positions: [] as number[],
     normals: [] as number[],
     uvs: [] as number[],
+    vertices: [] as number[],
     centroid: new THREE.Vector3(),
     area: 0,
   }));
@@ -84,8 +98,13 @@ function createChunks(uniforms: Uniforms) {
     chunk.centroid.addScaledVector(midpoint, area);
     chunk.area += area;
     for (const [i, j] of [v0, v1, v2]) {
-      const p = positions[i % lengthSteps][j % crossSteps];
-      const n = normals[i % lengthSteps][j % crossSteps];
+      const ring = i % lengthSteps;
+      const side = j % crossSteps;
+      const p = positions[ring][side];
+      const n = normals[ring][side];
+      const vertex = ring * crossSteps + side;
+      vertexMask[vertex] |= 1 << region;
+      chunk.vertices.push(vertex);
       chunk.positions.push(p.x, p.y, p.z);
       chunk.normals.push(n.x, n.y, n.z);
       chunk.uvs.push(i / lengthSteps, j / crossSteps);
@@ -99,7 +118,13 @@ function createChunks(uniforms: Uniforms) {
     }
   }
 
-  const boundary = new THREE.LineBasicMaterial({ color: "#D8EEFF", transparent: true, opacity: 0, depthWrite: false });
+  const globalBounds = new THREE.Box3();
+  for (const ring of positions) {
+    for (const point of ring) globalBounds.expandByPoint(point);
+  }
+  uniforms.uGlobalMin.value.copy(globalBounds.min);
+  globalBounds.getSize(uniforms.uGlobalSize.value).max(minimumSize);
+
   const bounding = new THREE.LineBasicMaterial({ color: "#87A4AF", transparent: true, opacity: 0, depthWrite: false });
   const signalBounding = new THREE.LineBasicMaterial({ color: hot, transparent: true, opacity: 0, depthWrite: false });
   const chunks = buckets.flatMap((bucket, index) => {
@@ -110,31 +135,49 @@ function createChunks(uniforms: Uniforms) {
     geometry.setAttribute("normal", new THREE.Float32BufferAttribute(bucket.normals, 3));
     geometry.setAttribute("uv", new THREE.Float32BufferAttribute(bucket.uvs, 2));
     addBarycentric(geometry);
-    geometry.translate(-centroid.x, -centroid.y, -centroid.z);
+    geometry.setAttribute("aShellPos", geometry.attributes.position.clone());
+    const seam = bucket.vertices.map((vertex) => {
+      const mask = vertexMask[vertex];
+      return Number((mask & (mask - 1)) !== 0);
+    });
+    geometry.setAttribute("aSeam", new THREE.Float32BufferAttribute(seam, 1));
+    const edgesGeo = new THREE.EdgesGeometry(geometry, 27);
+    edgesGeo.setAttribute("aShellPos", edgesGeo.attributes.position.clone());
     geometry.computeBoundingBox();
+    const shellBounds = geometry.boundingBox!;
+    const chunkUniforms = {
+      uChunkMin: { value: shellBounds.min.clone() },
+      uChunkSize: { value: shellBounds.getSize(new THREE.Vector3()).max(minimumSize) },
+      uChunkCentroid: { value: centroid },
+    };
+    geometry.translate(-centroid.x, -centroid.y, -centroid.z);
+    edgesGeo.translate(-centroid.x, -centroid.y, -centroid.z);
     geometry.computeBoundingSphere();
     const bounds = geometry.boundingBox!;
     const size = bounds.getSize(new THREE.Vector3()).addScalar(0.044);
     const box = new THREE.BoxGeometry(size.x, size.y, size.z);
-    const cage = new THREE.LineSegments(new THREE.EdgesGeometry(box), index === 3 ? signalBounding : bounding);
+    const cage = new THREE.LineSegments(new THREE.EdgesGeometry(box),
+      index === defaultMqltDemo.selectedChunk ? signalBounding : bounding);
     box.dispose();
     cage.position.copy(bounds.getCenter(new THREE.Vector3()));
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 27), boundary);
-    edges.scale.setScalar(1.001);
+    const edges = new THREE.LineSegments(edgesGeo, createChunkEdgesMaterial(uniforms, chunkUniforms));
     const part = new THREE.Group();
-    const { material, uNearFade } = createAlloy(uniforms, index === 3);
+    const { material, uNearFade, uPartColor, uSignalChunk } = createAlloy(uniforms, chunkUniforms);
     const surface = new THREE.Mesh(geometry, material);
+    surface.userData.chunkIndex = index;
     part.position.copy(centroid);
     part.add(surface, edges, cage);
     return [{
-      index, part, surface, material, uNearFade, centroid, direction: centroid.clone().normalize(), cage, edges,
+      index, part, surface, material, uNearFade, uPartColor, uSignalChunk,
+      centroid, direction: centroid.clone().normalize(), cage, edges,
       radius: geometry.boundingSphere!.radius + geometry.boundingSphere!.center.length(),
       cageRadius: bounds.getCenter(new THREE.Vector3()).length() + size.length() / 2,
     }];
   });
 
-  const triangles = buckets.reduce((total, bucket) => total + bucket.positions.length / 9, 0);
-  return { chunks, boundary, bounding, signalBounding, triangles, vertices: lengthSteps * crossSteps };
+  const chunkTriangles = buckets.map((bucket) => bucket.positions.length / 9);
+  const triangles = chunkTriangles.reduce((total, count) => total + count, 0);
+  return { chunks, bounding, signalBounding, triangles, chunkTriangles, vertices: lengthSteps * crossSteps };
 }
 
 function machinedArc(radius: number, thickness: number, depth: number, arcs: readonly Arc[]) {
@@ -311,7 +354,7 @@ export function createDust(uniforms: Uniforms) {
 export function createSculpture(uniforms: Uniforms) {
   const group = new THREE.Group();
   const shell = new THREE.Group();
-  const { chunks, boundary, bounding, signalBounding, triangles, vertices } = createChunks(uniforms);
+  const { chunks, bounding, signalBounding, triangles, chunkTriangles, vertices } = createChunks(uniforms);
   shell.add(...chunks.map(({ part }) => part));
   group.add(shell);
 
@@ -342,8 +385,6 @@ export function createSculpture(uniforms: Uniforms) {
   const cadTicks = new THREE.Color("#E0EFFB");
   const lightCadTicks = new THREE.Color("#1D4F78");
   const lightTickBlend = new THREE.Color();
-  const darkBoundary = boundary.color.clone();
-  const lightBoundary = new THREE.Color("#1F3A52");
   const darkCage = bounding.color.clone();
   const lightCage = new THREE.Color("#426B7B");
   const lightSignalCage = new THREE.Color("#B64513");
@@ -355,8 +396,8 @@ export function createSculpture(uniforms: Uniforms) {
   const lightMarker = signal.clone().multiplyScalar(1.25);
   const darkCorona = coronaMaterial.color.clone();
   const lightCorona = signal.clone().multiplyScalar(1.20);
-  const highlight = chunks.find(({ index }) => index === 3)!;
-  uniforms.uHighlightPos.value = highlight.part.position;
+  const chunkMeshes = chunks.map(({ surface }) => surface);
+  const chunkByIndex = new Map(chunks.map((chunk) => [chunk.index, chunk]));
   const shellCenter = new THREE.Vector3();
   const pickables: THREE.Mesh[] = [];
   group.traverse((part) => {
@@ -364,31 +405,53 @@ export function createSculpture(uniforms: Uniforms) {
     if (part instanceof THREE.Mesh && part !== scan) pickables.push(part);
   });
 
-  function update(time: number, progress: number) {
+  function update(
+    time: number, progress: number, activeScanProgress: number, explodeMix: number, mode: DisplayMode,
+    { f3mf, mqlt }: SceneInput, dt: number,
+  ) {
     const { lerp } = THREE.MathUtils;
-    const { uLight, uQuilt, uWire, uScan, uScanY } = uniforms;
+    const { uLight, uQuilt, uWire, uScan, uScanY, uSplit, uVertexColor } = uniforms;
     const light = uLight.value, quilt = uQuilt.value, wire = uWire.value, scanAmount = uScan.value;
+    const splitMix = uSplit.value;
+    const vertexColor = scanAmount * uVertexColor.value;
+    const f3mfExplodeDist = scanAmount * explodeMix * 0.55;
+    const scanExtent = 2.42 + f3mfExplodeDist * 0.85;
+    uScanY.value = lerp(-scanExtent, scanExtent, activeScanProgress);
     shell.rotation.set(1.03 - quilt * 0.20, -0.34 + time * 0.108 + progress * 0.42, -0.29 + quilt * 0.24);
     shell.updateMatrix();
-    const separation = quilt * 2.0;
+    const quiltSep = quilt * splitMix * 2.0;
+    const explodeRotation = f3mfExplodeDist * 0.05;
+    const selectedChunk = chunkByIndex.get(mqlt.selectedChunk);
+    const selectedPart = mode === "MQLT" ? mqlt.selectedChunk : mode === "3MF" ? f3mf.selectedPart : null;
+    let parsedParts = 0;
     let bound = Math.max(3.59, Math.hypot(2.92, uScanY.value) * Number(scanAmount > .015));
-    for (const { part, material, centroid, direction, cage, edges, radius, cageRadius } of chunks) {
+    for (const chunk of chunks) {
+      const { index, part, material, uPartColor, uSignalChunk, centroid, direction, cage, edges, radius, cageRadius } = chunk;
+      const [darkPart, lightPart] = partColors[index];
+      uPartColor.value.copy(darkPart).lerp(lightPart, light);
+      const signalTarget = index === selectedPart ? mode === "MQLT" ? 1 : .45 : 0;
+      uSignalChunk.value = dt ? THREE.MathUtils.damp(uSignalChunk.value, signalTarget, 12, dt) : signalTarget;
       material.color.copy(darkAlloy).lerp(lightAlloy, light);
-      material.metalness = lerp(.85, .88, light);
-      material.roughness = lerp(.22, .24, light);
+      material.metalness = lerp(lerp(.85, .88, light), lerp(.28, .22, light), vertexColor);
+      material.roughness = lerp(lerp(.22, .24, light), lerp(.38, .42, light), vertexColor);
       material.clearcoatRoughness = lerp(.12, .07, light);
       material.envMapIntensity = lerp(1.1, 1.40, light);
       const centerY = shellCenter.copy(centroid).applyMatrix4(shell.matrix).y;
       const assembly = THREE.MathUtils.smoothstep(scanAmount, 0.42, 1) * 0.033 *
         Math.exp(-Math.abs(centerY - uScanY.value) * 1.8);
-      part.position.copy(centroid).addScaledVector(direction, separation + assembly);
-      part.rotation.set(direction.z * separation * 0.14, direction.x * separation * 0.18, direction.y * separation * -0.17);
+      part.position.copy(centroid).addScaledVector(direction, quiltSep + f3mfExplodeDist + assembly);
+      part.rotation.set(
+        direction.z * (quiltSep * 0.14 + explodeRotation),
+        direction.x * (quiltSep * 0.18 + explodeRotation),
+        -direction.y * (quiltSep * 0.17 + explodeRotation),
+      );
+      if (shellCenter.copy(part.position).applyMatrix4(shell.matrix).y <= uScanY.value) parsedParts++;
+      cage.material = chunk === selectedChunk ? signalBounding : bounding;
       cage.visible = quilt > 0.02;
       edges.visible = quilt + wire > 0.02;
       bound = Math.max(bound, part.position.length() + (cage.visible ? cageRadius : radius));
     }
-    boundary.opacity = Math.max(quilt * lerp(.49, .62, light), wire * lerp(.88, .90, light));
-    boundary.color.copy(darkBoundary).lerp(lightBoundary, light);
+    if (selectedChunk) uniforms.uHighlightPos.value.copy(selectedChunk.part.position);
     bounding.opacity = quilt * lerp(.24, .34, light);
     bounding.color.copy(darkCage).lerp(lightCage, light);
     signalBounding.opacity = quilt * .78;
@@ -417,15 +480,17 @@ export function createSculpture(uniforms: Uniforms) {
     lattice.rotation.copy(shell.rotation);
     lattice.visible = quilt > 0.015;
     carrier.rotation.set(-0.15, time * -0.35, 0.28);
-    crystal.scale.setScalar(1 + Math.sin(time * 2.2) * 0.045 + quilt * 0.22);
+    crystal.scale.setScalar(1 + Math.sin(time * 2.2) * 0.045 + quilt * splitMix * 0.22);
     scan.position.y = uScanY.value;
     scan.visible = scanAmount > 0.015;
-    return bound;
+    if (activeScanProgress <= .005) parsedParts = 0;
+    else if (activeScanProgress >= .995) parsedParts = chunks.length;
+    return { bound, parsedParts };
   }
 
   const world = new THREE.Vector3();
   function fadeNearChunks(camera: THREE.PerspectiveCamera) {
-    const separating = uniforms.uQuilt.value > .025;
+    const separating = uniforms.uQuilt.value * uniforms.uSplit.value > .025;
     for (const { part, surface, uNearFade, radius, cage, edges } of chunks) {
       world.setFromMatrixPosition(part.matrixWorld);
       const nearest = world.distanceTo(camera.position) - radius * group.scale.x;
@@ -437,13 +502,15 @@ export function createSculpture(uniforms: Uniforms) {
     }
   }
 
-  function pinPosition(mode: ProjectSceneMode, target: THREE.Vector3, time: number) {
-    if (mode === "3MF") {
-      const angle = time * 1.25;
-      return scan.localToWorld(target.set(2.77 * Math.cos(angle), 0, 2.77 * Math.sin(angle)));
-    }
-    return target.setFromMatrixPosition(highlight.part.matrixWorld);
+  function pinPosition(index: number | null, target: THREE.Vector3, time: number) {
+    const chunk = index === null ? undefined : chunkByIndex.get(index);
+    if (chunk) return target.setFromMatrixPosition(chunk.part.matrixWorld);
+    const angle = time * 1.25;
+    return scan.localToWorld(target.set(2.77 * Math.cos(angle), 0, 2.77 * Math.sin(angle)));
   }
 
-  return { group, triangles, vertices, chunks: chunks.length, update, fadeNearChunks, pinPosition, pickables, signalSurface: highlight.surface };
+  return {
+    group, triangles, vertices, chunks: chunks.length, chunkTriangles, chunkMeshes, update, fadeNearChunks, pinPosition, pickables,
+    chunkFade: (index: number) => chunkByIndex.get(index)?.uNearFade.value ?? 0,
+  };
 }

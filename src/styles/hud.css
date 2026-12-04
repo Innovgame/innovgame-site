@@ -246,4 +246,177 @@
     .mode-switch { width: clamp(190px, 55vw, 290px); }
   }
   @media (height < 640px) { .chapter-label { display: none; } }
+
+  .lab-dock {
+    --lab-right: max(var(--gutter), 68px);
+    --lab-bottom: calc(var(--dock-bottom) + var(--dock-height) + 12px + var(--safe-bottom));
+    position: fixed;
+    z-index: 29;
+    width: clamp(320px, 34vw, 412px);
+    color: var(--instrument-fg);
+    background: var(--instrument-bg);
+    border: 1px solid var(--instrument-border);
+    border-radius: 14px;
+    box-shadow: var(--glass-highlight), var(--shadow-float);
+    backdrop-filter: blur(16px);
+    font: 500 12px/1.3 var(--font-ui);
+  }
+  .lab-dock[data-placement="stage-right"] { right: var(--lab-right); bottom: var(--lab-bottom); }
+  .lab-dock[data-placement="stage-left"] { left: var(--gutter); bottom: var(--lab-bottom); }
+  .lab-dock[data-placement="hero-top-right"] {
+    top: calc(var(--header-top) + var(--header-height) + 42px);
+    right: var(--lab-right);
+  }
+  .lab-compact { display: none; }
+  .lab-controls { display: grid; gap: 4px; padding: 8px 9px 5px; }
+  .lab-row, .lab-range, .lab-scan-options {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 6px;
+  }
+  .lab-range { flex: 1; }
+  .lab-range > .hud, .lab-quant-row > .hud { color: var(--instrument-muted); }
+  .lab-dock .hud { letter-spacing: .015em; }
+  .lab-percent { flex: none; min-width: 3.4ch; text-align: right; }
+  .lab-dock :is(button, input):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+  .lab-slider {
+    --pct: 0%;
+    appearance: none;
+    touch-action: none;
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    border-radius: var(--r-pill);
+    cursor: pointer;
+    background: transparent;
+  }
+  .lab-slider::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 3px;
+    background: linear-gradient(to right, var(--signal) var(--pct), var(--instrument-border) var(--pct));
+  }
+  .lab-slider::-moz-range-track {
+    height: 3px;
+    border-radius: 3px;
+    background: linear-gradient(to right, var(--signal) var(--pct), var(--instrument-border) var(--pct));
+  }
+  .lab-slider::-webkit-slider-thumb {
+    appearance: none;
+    width: var(--lab-thumb-size, 14px);
+    height: var(--lab-thumb-size, 14px);
+    margin-top: calc((3px - var(--lab-thumb-size, 14px)) / 2);
+    border: 2px solid var(--signal);
+    border-radius: 50%;
+    background: var(--instrument-thumb);
+  }
+  .lab-slider::-moz-range-thumb {
+    width: var(--lab-thumb-size, 14px);
+    height: var(--lab-thumb-size, 14px);
+    border: 2px solid var(--signal);
+    border-radius: 50%;
+    background: var(--instrument-thumb);
+  }
+  .lab-icon-button, .lab-toggle, .lab-segments {
+    flex: none;
+    border: 1px solid var(--instrument-border);
+    border-radius: var(--r-pill);
+  }
+  .lab-icon-button { display: grid; width: 34px; height: 34px; place-items: center; }
+  .lab-toggle { min-height: 32px; padding-inline: 8px; }
+  .lab-segments { display: flex; gap: 2px; padding: 2px; }
+  .lab-segments button {
+    position: relative;
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    padding-inline: 6px;
+    color: var(--instrument-muted);
+    border-radius: var(--r-pill);
+    white-space: nowrap;
+  }
+  .lab-dock button:is(:hover, :focus-visible) { color: var(--instrument-fg); background: var(--active-fill); }
+  .lab-dock button:is([aria-checked="true"], [aria-pressed="true"]) {
+    color: var(--instrument-thumb-fg);
+    background: var(--instrument-thumb);
+  }
+  .lab-quant-row .lab-segments { flex: 1; }
+  .lab-quant-row button { flex: 1; font-family: var(--font-code); }
+  .lab-telemetry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    min-height: 26px;
+    padding-inline: 3px;
+    border-top: 1px solid var(--instrument-border);
+    color: var(--instrument-muted);
+  }
+  .lab-truncate, .lab-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lab-part-path { color: var(--instrument-fg); }
+  .lab-dock .lab-part-path.hud, .lab-dock[data-mode="MQLT"] .lab-summary { text-transform: none; }
+  .lab-pick-hint { flex: none; font-size: 11px; }
+  .lab-clear { flex: none; display: grid; place-items: center; width: 28px; height: 25px; border-radius: var(--r-pill); }
+  .lab-status { flex: none; white-space: nowrap; }
+  .lab-status[data-tone="success"] { color: var(--success-ink); }
+  .lab-status[data-tone="signal"] { color: var(--signal-ink); }
+  .lab-status[data-tone]::before, .lab-segments button[data-signal]::before {
+    display: inline-block;
+    flex: none;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--signal);
+    content: "";
+    vertical-align: .14em;
+  }
+  .lab-status[data-tone]::before { margin-inline-end: 5px; }
+  .lab-status[data-tone="success"]::before { background: var(--success); }
+
+  @media (768px <= width < 1024px) and (orientation: landscape) {
+    .lab-dock { --lab-right: 64px; width: min(352px, calc(50vw - 56px)); }
+  }
+
+  @media (width < 768px), (768px <= width < 1024px) and (orientation: portrait),
+    (768px <= width < 1024px) and (orientation: landscape) and (height < 640px) {
+    .lab-dock { --lab-thumb-size: 16px; }
+    .lab-dock[data-expanded="false"] { border-radius: var(--r-pill); }
+    .lab-compact { display: flex; align-items: center; gap: 8px; height: 38px; padding-inline: 12px 3px; }
+    .lab-mode { flex: none; color: var(--signal-ink); }
+    .lab-summary { flex: 1; min-width: 0; color: var(--instrument-muted); }
+    .lab-quick-action .lab-icon-button { width: 44px; height: 38px; border: 0; }
+    .lab-expand {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 36px;
+      padding-inline: 8px;
+      border-radius: var(--r-pill);
+    }
+    .lab-dock[data-expanded="true"] .lab-quick-action,
+    .lab-dock[data-expanded="false"] .lab-controls,
+    .lab-pick-hint { display: none; }
+    .lab-controls { border-top: 1px solid var(--instrument-border); }
+  }
+
+  @media (width < 768px), (768px <= width < 1024px) and (orientation: portrait) {
+    .lab-dock[data-placement] {
+      --lab-bottom: calc(var(--dock-bottom) + var(--dock-height) + 8px + var(--safe-bottom));
+      display: flex;
+      flex-direction: column;
+      inset: auto auto var(--lab-bottom) 50%;
+      translate: -50% 0;
+      width: min(calc(100% - 24px), 390px);
+      max-height: max(40px, min(156px, calc(46svh - var(--lab-bottom) - 1px)));
+    }
+    .lab-compact { flex: none; }
+    .lab-controls { overflow-y: auto; }
+    .lab-dock .lab-scan-action { width: 44px; height: 40px; }
+  }
+  .lab-dock[data-hidden], body:has(dialog[open]) .lab-dock { display: none; }
 }

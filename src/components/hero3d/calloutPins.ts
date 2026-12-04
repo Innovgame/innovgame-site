@@ -1,12 +1,11 @@
 import * as THREE from "three";
-import type { ProjectSceneMode } from "../../data/site";
 import type { StageBox } from "./stageLayout";
 
 const knee = 28 / Math.sqrt(2);
 const gap = 7;
 
 export function attachCallout(
-  pin: HTMLElement, occluders: THREE.Mesh[], signalSurface: THREE.Mesh, signal: AbortSignal, invalidate: () => void,
+  pin: HTMLElement, occluders: THREE.Mesh[], signal: AbortSignal, invalidate: () => void,
 ) {
   const anchor = pin.querySelector<HTMLElement>(".callout-anchor")!;
   const label = pin.querySelector<HTMLElement>(".callout-label")!;
@@ -31,8 +30,8 @@ export function attachCallout(
       frame = 0;
     },
     place(
-      mode: ProjectSceneMode, text: string, point: THREE.Vector3, camera: THREE.Camera, slot: StageBox,
-      width: number, height: number, reduced: boolean,
+      text: string, point: THREE.Vector3, camera: THREE.Camera, slot: StageBox,
+      width: number, height: number, reduced: boolean, ignoreSurface: THREE.Mesh | null,
     ) {
       if (currentLabel !== text) {
         currentLabel = text;
@@ -53,7 +52,7 @@ export function attachCallout(
         ray.far = Math.max(0, direction.length() - .035);
         ray.set(camera.position, direction.normalize());
         const blocked = ray.intersectObjects(occluders, false)
-          .some(({ object }) => object.visible && (mode === "3MF" || object !== signalSurface));
+          .some(({ object }) => object.visible && object !== ignoreSurface);
         pin.toggleAttribute("data-occluded", blocked);
       }
 
@@ -74,7 +73,7 @@ export function attachCallout(
       if (compact) {
         compactWidth ??= label.offsetWidth;
         const center = (slot.left + slot.right - compactWidth) / 2;
-        label.style.transform = `translate3d(${center.toFixed(2)}px,${(slot.bottom - 12).toFixed(2)}px,0)`;
+        label.style.transform = `translate3d(${center.toFixed(2)}px,${(slot.top + 14).toFixed(2)}px,0)`;
         return;
       }
 

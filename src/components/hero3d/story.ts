@@ -26,12 +26,52 @@ export type StoryJump = { from: ChapterIndex; to: ChapterIndex; mix: number };
 
 export const modes = ["AUTO", "3MF", "MQLT", "WIRE"] as const;
 export type DisplayMode = typeof modes[number];
+export type QuantBits = 4 | 5 | 6 | 8 | 10;
+export type QuantMode = "shared" | "per-chunk";
+
+export type F3mfDemoState = {
+  progress: number;
+  playing: boolean;
+  shading: "alloy" | "vertex";
+  explode: boolean;
+  selectedPart: number | null;
+};
+
+export type MqltDemoState = {
+  split: number;
+  bits: QuantBits;
+  quantMode: QuantMode;
+  selectedChunk: number;
+};
+
+export function defaultF3mfDemo(reduced: boolean): F3mfDemoState {
+  return { progress: 0.62, playing: !reduced, shading: "alloy", explode: false, selectedPart: null };
+}
+
+export const defaultMqltDemo: Readonly<MqltDemoState> = {
+  split: 0.38, bits: 5, quantMode: "shared", selectedChunk: 3,
+};
+
 export type SceneInput = {
   mode: DisplayMode;
   project: string | null;
+  f3mf: F3mfDemoState;
+  mqlt: MqltDemoState;
 };
 
-export type StageStats = { revision: string; triangles: number; vertices: number; chunks: number };
+export type StageTelemetry = {
+  f3mfProgress: number;
+  f3mfPercent: number;
+  f3mfParsedParts: number;
+};
+
+export type StageStats = {
+  revision: string;
+  triangles: number;
+  vertices: number;
+  chunks: number;
+  chunkTriangles: readonly number[];
+};
 export type StoryFrame = StagePosition & {
   now: number;
   dt: number;

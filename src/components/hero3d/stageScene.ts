@@ -7,8 +7,8 @@ import { placeCamera, storyLook } from "./choreography";
 import { createDust, createSculpture } from "./sculpture";
 import { createBackdrop, createFloorShader, createShaderUniforms } from "./shaders";
 import { attachCallout } from "./calloutPins";
-import { chapterMode, chapters, projectChapterIndex, unit } from "./story";
-import type { ChapterIndex, SceneInput, StageStats, StoryFrame } from "./story";
+import { chapterMode, chapters, defaultF3mfDemo, projectChapterIndex, unit } from "./story";
+import type { ChapterIndex, DisplayMode, SceneInput, StageStats, StageTelemetry, StoryFrame } from "./story";
 import type { StageBox } from "./stageLayout";
 import type { StoryController } from "./storyScroll";
 import { attachTurntable } from "./turntable";
@@ -17,14 +17,21 @@ type Callbacks = {
   ready(stats: StageStats): void;
   readout(azimuth: number, elevation: number): void;
   nextMode(): void;
+  pickPart(mode: "3MF" | "MQLT", chunkIndex: number): void;
+  telemetry(data: StageTelemetry): void;
   unavailable(): void;
 };
 
 export type StageController = {
   draw(frame: StoryFrame, input: SceneInput): void;
   resetView(): void;
+  getLiveScanProgress(): number;
+  setLiveScanProgress(value: number): void;
   dispose(): void;
 };
+
+const scanDuration = 6.5;
+const scanDwell = 0.75;
 
 function disposeObjects(root: THREE.Object3D) {
   const geometries = new Set<THREE.BufferGeometry>();
@@ -174,7 +181,8 @@ export function mountStage(
     const fog = new THREE.FogExp2(darkFog, 0.018);
     scene.fog = fog;
     const sculpture = createSculpture(uniforms);
-    const { group, triangles, vertices, chunks, pickables } = sculpture;
+    const { group, triangles, vertices, chunks, chunkTriangles, chunkMeshes, pickables } = sculpture;
+    const triangleLabels = chunkTriangles.map((count) => count.toLocaleString("en-US"));
     const backdrop = createBackdrop(uniforms);
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(44, 44).rotateX(-Math.PI / 2), createFloorShader(uniforms));
     const dust = createDust(uniforms);
@@ -201,6 +209,12 @@ export function mountStage(
     let previousChapter: ChapterIndex | undefined;
     let previousMode: SceneInput["mode"] | undefined;
     let previousProject: SceneInput["project"] = null;
+    let effectiveMode: DisplayMode = "AUTO";
+    let liveScanProgress: number | undefined;
+    let dwellTimer = 0;
+    let lastPercent = -1;
+    let lastParsedParts = -1;
+    let explodeMix = 0;
     let drawerChapter: ChapterIndex = 0;
     let lastReadout = -Infinity;
     let focused = 0;
@@ -211,18 +225,48 @@ export function mountStage(
     let averageDt = 1 / 60;
     let slowFor = 0;
     let theme = Number(document.documentElement.dataset.theme === "light");
-    const callout = attachCallout(pin, pickables, sculpture.signalSurface, signal, story.invalidate);
+    const callout = attachCallout(pin, pickables, signal, story.invalidate);
     const hitTest = new THREE.Raycaster();
     const pixel = new THREE.Vector2();
     const pinWorld = new THREE.Vector3();
     const turntable = attachTurntable(host, canvas, signal, story.invalidate, (x, y) => {
       if (!ready || !group.visible) return;
       hitTest.setFromCamera(pixel.set(x / width * 2 - 1, 1 - y / height * 2), camera);
+      if (effectiveMode === "3MF" || effectiveMode === "MQLT") {
+        const picked = hitTest.intersectObjects(chunkMeshes, false).find(({ object }) =>
+          object.visible && sculpture.chunkFade(object.userData.chunkIndex) >= 0.15);
+        if (picked) {
+          pulseStart = performance.now();
+          callbacks.pickPart(effectiveMode, picked.object.userData.chunkIndex);
+        }
+        return;
+      }
       if (hitTest.intersectObjects(pickables, false).some(({ object }) => object.visible)) {
         if (!still) pulseStart = performance.now();
         callbacks.nextMode();
       }
     });
+
+    function updateScan({ progress, playing }: SceneInput["f3mf"], dt: number) {
+      liveScanProgress ??= unit(progress);
+      if (still || !playing) {
+        liveScanProgress = unit(progress);
+        dwellTimer = 0;
+      } else if (effectiveMode === "3MF") {
+        const remaining = (1 - liveScanProgress) * scanDuration;
+        if (dt < remaining - 1e-9) {
+          liveScanProgress += dt / scanDuration;
+        } else {
+          liveScanProgress = 1;
+          dwellTimer += Math.max(0, dt - remaining);
+          if (dwellTimer >= scanDwell - 1e-9) {
+            liveScanProgress = Math.max(0, (dwellTimer - scanDwell) / scanDuration);
+            dwellTimer = 0;
+          }
+        }
+      }
+      return liveScanProgress;
+    }
 
     function resize() {
       const nextWidth = Math.max(1, host.clientWidth);
@@ -321,11 +365,22 @@ export function mountStage(
         else pulseStart = -Infinity;
         uniforms.uTime.value = time;
         uniforms.uPulse.value = (1 - unit((now - pulseStart) / 180)) ** 2;
-        uniforms.uScanY.value = still ? 0.12 : -2.28 + 4.56 * (0.5 - 0.5 * Math.cos(time * 1.17 + 0.88));
 
-        const effectiveMode = input.project || input.mode === "AUTO"
+        effectiveMode = input.project || input.mode === "AUTO"
           ? chapterMode(chapters[input.project ? drawerChapter : chapter])
           : input.mode;
+        const { f3mf, mqlt } = input;
+        const activeScanProgress = updateScan(f3mf, dt);
+        explodeMix = step(explodeMix, Number(f3mf.explode), 10);
+        uniforms.uVertexColor.value = step(uniforms.uVertexColor.value, Number(f3mf.shading === "vertex"), 10);
+        uniforms.uQuantLevels.value = 2 ** mqlt.bits - 1;
+        const quantMode = Number(mqlt.quantMode === "per-chunk");
+        const quantMix = step(uniforms.uQuantMode.value, quantMode, 12);
+        // Once settled, shared quantization uses the exact same grid for every chunk.
+        uniforms.uQuantMode.value = Math.abs(quantMix - quantMode) < 0.0001 ? quantMode : quantMix;
+        const split = unit(mqlt.split);
+        const splitMix = step(uniforms.uSplit.value, split, 10);
+        uniforms.uSplit.value = Math.abs(splitMix - split) < 0.0001 ? split : splitMix;
         turntable.step(frame, effectiveMode);
         const { orbit } = turntable;
         const sculptureBox = frame.drawerBox ?? frame.box;
@@ -349,8 +404,10 @@ export function mountStage(
         fill.groundColor.copy(darkGround).lerp(lightGround, theme);
         fill.intensity = THREE.MathUtils.lerp(0.68, 0.60, theme);
         dust.position.set(-orbit.x * 0.18, orbit.y * 0.11, 0);
-        const radius = sculpture.update(time, progress);
-        const scale = Math.max(.0001, framing.maxModelRadius / radius * .91);
+        const { bound, parsedParts } = sculpture.update(
+          time, progress, activeScanProgress, explodeMix, effectiveMode, input, still || !ready ? 0 : dt,
+        );
+        const scale = Math.max(.0001, framing.maxModelRadius / bound * .91);
         group.visible = framing.maxModelRadius > .01;
         group.scale.setScalar(scale);
         uniforms.uScanWorldY.value = uniforms.uScanY.value * scale;
@@ -373,16 +430,37 @@ export function mountStage(
         if (!composer) webgl.render(scene, camera);
         if (!ready) {
           ready = true;
-          callbacks.ready({ revision: THREE.REVISION, triangles, vertices, chunks });
+          callbacks.ready({ revision: THREE.REVISION, triangles, vertices, chunks, chunkTriangles });
         }
 
-        const current = chapters[chapter];
-        const pinScene = current.kind === "project" ? current.project.scene : undefined;
-        const strengths = { "3MF": uniforms.uScan.value, MQLT: uniforms.uQuilt.value, WIRE: uniforms.uWire.value };
-        if (pinScene?.calloutLabel && strengths[pinScene.mode] > .40 &&
+        const percent = Math.round(activeScanProgress * 100);
+        if (percent !== lastPercent || parsedParts !== lastParsedParts) {
+          lastPercent = percent;
+          lastParsedParts = parsedParts;
+          callbacks.telemetry({ f3mfProgress: activeScanProgress, f3mfPercent: percent, f3mfParsedParts: parsedParts });
+        }
+
+        if ((effectiveMode === "3MF" || effectiveMode === "MQLT") &&
             !frame.transition && !frame.mobile && group.visible && !input.project) {
-          const point = sculpture.pinPosition(pinScene.mode, pinWorld, time);
-          callout.place(pinScene.mode, pinScene.calloutLabel, point, camera, smoothedBox, width, height, still);
+          const index = effectiveMode === "3MF" ? f3mf.selectedPart : mqlt.selectedChunk;
+          let label: string;
+          if (effectiveMode === "MQLT") {
+            const status = mqlt.quantMode === "shared" ? "WATERTIGHT" : mqlt.split <= 0.25 ? "SEAM CRACK" : "PER-CHUNK";
+            label = `CHUNK 0${mqlt.selectedChunk + 1} · ${triangleLabels[mqlt.selectedChunk]} TRIS · ${mqlt.bits}-BIT · ${status}`;
+          } else if (index !== null) {
+            label = `PART 0${index + 1} · W${(index % 4) + 1} · ${triangleLabels[index]} TRIS`;
+          } else {
+            label = parsedParts === 8 && percent >= 99 ? "3MF ASSEMBLED · 8/8 PARTS" : `SAX STREAM · PARTS ${parsedParts}/8 · ${percent}%`;
+          }
+          const dock = document.querySelector<HTMLElement>(".lab-dock:not([data-hidden])");
+          const pinBox = dock?.checkVisibility?.()
+            ? dock.dataset.placement === "hero-top-right"
+              ? { ...smoothedBox, top: smoothedBox.top + 104 }
+              : { ...smoothedBox, bottom: smoothedBox.bottom - 104 }
+            : smoothedBox;
+          const point = sculpture.pinPosition(index, pinWorld, time);
+          const ignoreSurface = chunkMeshes.find((mesh) => mesh.userData.chunkIndex === index) ?? null;
+          callout.place(label, point, camera, pinBox, width, height, still, ignoreSurface);
         } else {
           callout.hide();
         }
@@ -417,6 +495,12 @@ export function mountStage(
     return {
       draw,
       resetView: turntable.reset,
+      getLiveScanProgress: () => liveScanProgress ?? defaultF3mfDemo(still).progress,
+      setLiveScanProgress(value) {
+        liveScanProgress = unit(value);
+        dwellTimer = 0;
+        story.invalidate();
+      },
       dispose,
     };
   } catch {

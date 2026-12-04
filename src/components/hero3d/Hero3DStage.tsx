@@ -1,15 +1,19 @@
 import { RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
+import { projectSide } from "../../data/site";
+import { compactLabQuery, formatTriangles, LabDock, partNumber, partWorker } from "./LabDock";
+import type { ScanReadout } from "./LabDock";
 import type { StageController } from "./stageScene";
 import type { StageBox } from "./stageLayout";
-import { chapterMode, chapters, closingChapterIndex, modeLabels, modes } from "./story";
-import type { DisplayMode, SceneInput, StageStats } from "./story";
+import { chapterMode, chapters, closingChapterIndex, defaultF3mfDemo, defaultMqltDemo, modeLabels, modes, projectChapterIndex } from "./story";
+import type { DisplayMode, F3mfDemoState, MqltDemoState, QuantMode, SceneInput, StageStats, StageTelemetry } from "./story";
 import type { StoryController } from "./storyScroll";
 
 // Start fetching both stage chunks while the application mounts.
 const stageModulePromise = typeof window === "undefined" ? undefined : import("./stageScene");
 void stageModulePromise?.catch(() => {});
+const motionQuery = "(prefers-reduced-motion: reduce)";
 
 const dialTicks = Array.from({ length: 17 }, (_, index) => {
   const angle = Math.PI * index / 16;
@@ -94,7 +98,14 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
   const [resetting, setResetting] = useState(false);
   const [chapter, setChapter] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
-  const input = useRef<SceneInput>({ mode, project });
+  const [reduced, setReduced] = useState(() => typeof window !== "undefined" && window.matchMedia(motionQuery).matches);
+  const [f3mf, setF3mf] = useState(() => defaultF3mfDemo(reduced));
+  const [mqlt, setMqlt] = useState(() => ({ ...defaultMqltDemo }));
+  const [chunkTriangles, setChunkTriangles] = useState<StageStats["chunkTriangles"]>([]);
+  const [expanded, setExpanded] = useState(false);
+  const input = useRef<SceneInput>({ mode, project, f3mf, mqlt });
+  const scanTelemetry = useRef<StageTelemetry | null>(null);
+  const scanReadout = useRef<ScanReadout>(null);
   const chapterRef = useRef(0);
   const stage = useRef<StageController | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -105,6 +116,11 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
   const progress = useRef<HTMLDivElement>(null);
   const resetTimer = useRef<number | undefined>(undefined);
   const selected = modes.indexOf(mode);
+  const effectiveMode = project !== null || mode === "AUTO"
+    ? chapterMode(chapters[project ? projectChapterIndex(project) : chapter])
+    : mode;
+  const labHidden = status !== "ready" || project !== null || chapter === closingChapterIndex;
+  const labPlacement = chapter === 0 ? "hero-top-right" : projectSide(chapter - 1) === "left" ? "stage-right" : "stage-left";
 
   function selectMode(next: DisplayMode | ((current: DisplayMode) => DisplayMode)) {
     setControls((current) => {
@@ -120,13 +136,85 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
 
   function resetView() {
     stage.current?.resetView();
-    setControls((current) => ({ ...current, announcement: "已重置视角", sequence: current.sequence + 1 }));
+    announce("已重置视角");
     setResetting(true);
     window.clearTimeout(resetTimer.current);
     resetTimer.current = window.setTimeout(() => setResetting(false), 340);
   }
 
+  function announce(announcement: string) {
+    setControls((current) => ({ ...current, announcement, sequence: current.sequence + 1 }));
+  }
+
+  function writeTelemetry(telemetry: StageTelemetry) {
+    scanTelemetry.current = telemetry;
+    scanReadout.current?.(telemetry);
+  }
+
+  function changeF3mf(patch: Partial<F3mfDemoState>) {
+    const next = { ...input.current.f3mf, ...patch };
+    if (patch.selectedPart === null && input.current.f3mf.selectedPart !== null) announce("已取消选中分件");
+    input.current.f3mf = next;
+    if (patch.progress !== undefined) {
+      stage.current?.setLiveScanProgress(next.progress);
+      if (scanTelemetry.current) {
+        writeTelemetry({
+          ...scanTelemetry.current,
+          f3mfProgress: next.progress,
+          f3mfPercent: Math.round(next.progress * 100),
+        });
+      }
+    }
+    setF3mf(next);
+    story.current?.invalidate();
+  }
+
+  function changeMqlt(patch: Partial<MqltDemoState>) {
+    const next = { ...input.current.mqlt, ...patch };
+    input.current.mqlt = next;
+    setMqlt(next);
+    story.current?.invalidate();
+  }
+
+  function seekScan(progress: number) {
+    changeF3mf({ progress, playing: false });
+  }
+
+  function toggleScan() {
+    const scan = input.current.f3mf;
+    if (reduced) {
+      const next = scan.progress + 0.125;
+      seekScan(next > 1 ? 0.125 : next);
+      return;
+    }
+    const progress = stage.current?.getLiveScanProgress() ?? scan.progress;
+    if (scan.playing) seekScan(progress);
+    else changeF3mf(progress >= 0.99 ? { progress: 0, playing: true } : { playing: true });
+  }
+
+  function changeQuantMode(quantMode: QuantMode) {
+    if (quantMode === input.current.mqlt.quantMode) return;
+    changeMqlt({ quantMode });
+    announce(quantMode === "shared" ? "已切换到共享量化" : "已切换到独立裂边");
+  }
+
   useEffect(() => () => window.clearTimeout(resetTimer.current), []);
+
+  useEffect(() => {
+    const motion = window.matchMedia(motionQuery);
+    function syncMotion() {
+      setReduced(motion.matches);
+      if (motion.matches && input.current.f3mf.playing) {
+        const scan = input.current.f3mf;
+        const progress = stage.current?.getLiveScanProgress() ?? scan.progress;
+        input.current.f3mf = { ...scan, progress, playing: false };
+        setF3mf(input.current.f3mf);
+      }
+      story.current?.invalidate();
+    }
+    motion.addEventListener("change", syncMotion);
+    return () => motion.removeEventListener("change", syncMotion);
+  }, [story]);
 
   useLayoutEffect(() => {
     const slot = document.querySelector<HTMLElement>('[data-slot="hero"]');
@@ -146,6 +234,11 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
     if (!host || !pin || !timeline || !stageBackdrop || !stageModulePromise) return;
     let active = true;
     let controller: StageController | undefined;
+    const compact = window.matchMedia(compactLabQuery);
+    function collapseOnCompact() {
+      if (compact.matches) setExpanded(false);
+    }
+    compact.addEventListener("change", collapseOnCompact);
 
     let railProgress = NaN;
     let lastBox: StageBox | undefined;
@@ -158,6 +251,7 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
       if (chapterRef.current !== frame.chapter) {
         chapterRef.current = frame.chapter;
         setChapter(frame.chapter);
+        collapseOnCompact();
         onChapterChange(frame.chapter);
       }
       const box = frame.drawerBox ?? frame.box;
@@ -179,10 +273,13 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
 
     void stageModulePromise.then(({ mountStage }) => {
       if (!active) return;
+      let partTriangles: StageStats["chunkTriangles"] = [];
       controller = mountStage(host, pin, timeline, {
         ready(stats) {
           if (!active) return;
           timeline.beginStageReveal(stats.triangles);
+          partTriangles = stats.chunkTriangles;
+          setChunkTriangles(partTriangles);
           onStats(stats);
           setStatus("ready");
         },
@@ -197,6 +294,21 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
             return modes[current === "AUTO" && next === 0 ? 1 : next];
           });
         },
+        pickPart(activeMode, chunkIndex) {
+          if (activeMode === "3MF") {
+            const selectedPart = input.current.f3mf.selectedPart === chunkIndex ? null : chunkIndex;
+            changeF3mf({ selectedPart });
+            if (selectedPart !== null) {
+              announce(`已选中分件 ${partNumber(chunkIndex)}，Worker ${partWorker(chunkIndex)}，${formatTriangles(partTriangles[chunkIndex])} 三角面`);
+            }
+          } else {
+            const { bits, quantMode, split } = input.current.mqlt;
+            changeMqlt({ selectedChunk: chunkIndex });
+            const quantization = quantMode === "shared" ? "共享量化严丝合缝" : split <= 0.25 ? "独立量化出现接缝裂边" : "独立量化";
+            announce(`已选中分块 ${partNumber(chunkIndex)}，${bits}-bit ${quantization}`);
+          }
+        },
+        telemetry: writeTelemetry,
         unavailable,
       });
       stage.current = controller ?? null;
@@ -205,6 +317,7 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
 
     return () => {
       active = false;
+      compact.removeEventListener("change", collapseOnCompact);
       unsubscribe();
       controller?.dispose();
       stage.current = null;
@@ -263,6 +376,17 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
           ))}
         </ol>
       </nav>
+
+      {(effectiveMode === "3MF" || effectiveMode === "MQLT") && (
+        <LabDock ref={scanReadout} mode={effectiveMode} placement={labPlacement} hidden={labHidden}
+          expanded={expanded} reduced={reduced} f3mf={f3mf} mqlt={mqlt} chunkTriangles={chunkTriangles}
+          telemetry={scanTelemetry} onExpand={() => {
+            setExpanded((current) => !current);
+            story.current?.invalidate();
+          }}
+          onScanToggle={toggleScan} onScanSeek={seekScan} onF3mfChange={changeF3mf}
+          onMqltChange={changeMqlt} onQuantModeChange={changeQuantMode} />
+      )}
 
       {status !== "unavailable" && (
         <div className="camera-dock" data-index={selected} data-hidden={status !== "ready" || chapter === closingChapterIndex || project !== null ? "" : undefined}>

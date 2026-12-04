@@ -4,6 +4,10 @@ const signal = new THREE.Color("#F26A2E");
 const ember = new THREE.Color("#FF8A4C");
 const alloyEdge = new THREE.Color("#B8D6F5");
 const crystalEdge = new THREE.Color("#FFB980");
+const darkBoundary = new THREE.Color("#D8EEFF");
+const lightBoundary = new THREE.Color("#1F3A52");
+const darkCrack = new THREE.Color("#FF6B35");
+const lightCrack = new THREE.Color("#D9480F");
 
 export function createShaderUniforms() {
   return {
@@ -14,6 +18,12 @@ export function createShaderUniforms() {
     uScanWorldY: { value: 0 },
     uPulse: { value: 0 },
     uQuilt: { value: 0 },
+    uGlobalMin: { value: new THREE.Vector3() },
+    uGlobalSize: { value: new THREE.Vector3(1, 1, 1) },
+    uQuantLevels: { value: 31 },
+    uQuantMode: { value: 0 },
+    uSplit: { value: 0 },
+    uVertexColor: { value: 0 },
     uWire: { value: 0 },
     uPixelRatio: { value: 1 },
     uSignal: { value: signal },
@@ -31,8 +41,31 @@ const output = `
 
 const luminance = "vec3(0.2126, 0.7152, 0.0722)";
 
-export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
+export type ChunkUniforms = {
+  uChunkMin: { value: THREE.Vector3 };
+  uChunkSize: { value: THREE.Vector3 };
+  uChunkCentroid: { value: THREE.Vector3 };
+};
+
+const quantizationVertex = `
+  attribute vec3 aShellPos;
+  uniform vec3 uGlobalMin, uGlobalSize, uChunkMin, uChunkSize, uChunkCentroid;
+  uniform float uQuantLevels, uQuantMode, uQuilt;
+
+  vec3 quantizePosition(vec3 original) {
+    vec3 qMin = mix(uGlobalMin, uChunkMin, uQuantMode);
+    vec3 qSize = max(mix(uGlobalSize, uChunkSize, uQuantMode), vec3(0.0001));
+    vec3 qNorm = clamp((aShellPos - qMin) / qSize, 0.0, 1.0);
+    vec3 qShell = qMin + (floor(qNorm * uQuantLevels + 0.5) / uQuantLevels) * qSize;
+    vec3 qLocal = qShell - uChunkCentroid;
+    return mix(original, qLocal, uQuilt);
+  }
+`;
+
+export function createAlloy(uniforms: StageUniforms, chunkUniforms: ChunkUniforms) {
   const uNearFade = { value: 1 };
+  const uSignalChunk = { value: 0 };
+  const uPartColor = { value: new THREE.Color() };
   const material = new THREE.MeshPhysicalMaterial({
     color: "#1C1F26",
     metalness: 0.85,
@@ -44,25 +77,30 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
 
   material.customProgramCacheKey = () => "sculpture-alloy";
   material.onBeforeCompile = (shader) => {
-    const { uLight, uScan, uScanWorldY, uQuilt, uWire, uSignal, uEmber } = uniforms;
-    Object.assign(shader.uniforms, { uLight, uScan, uScanWorldY, uQuilt, uWire, uSignal, uEmber, uNearFade });
-    shader.uniforms.uAlloyEdge = { value: alloyEdge };
-    shader.uniforms.uSignalChunk = { value: Number(signalChunk) };
-    shader.vertexShader = `
+    Object.assign(shader.uniforms, uniforms, chunkUniforms, {
+      uNearFade, uSignalChunk, uPartColor, uAlloyEdge: { value: alloyEdge },
+    });
+    shader.vertexShader = quantizationVertex + `
       attribute vec3 barycentric;
+      attribute float aSeam;
       varying vec3 vBarycentric, vSculptWorld;
       varying vec2 vMachining;
+      varying float vSeam;
     ` + shader.vertexShader.replace("#include <begin_vertex>", `
       #include <begin_vertex>
+      transformed = quantizePosition(transformed);
       vBarycentric = barycentric;
       vMachining = uv;
+      vSeam = aSeam;
       vSculptWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
     `);
     shader.fragmentShader = `
       uniform float uLight, uScan, uScanWorldY, uQuilt, uWire, uSignalChunk, uNearFade;
-      uniform vec3 uSignal, uEmber, uAlloyEdge;
+      uniform float uQuantLevels, uQuantMode, uSplit, uVertexColor;
+      uniform vec3 uSignal, uEmber, uAlloyEdge, uPartColor;
       varying vec3 vBarycentric, vSculptWorld;
       varying vec2 vMachining;
+      varying float vSeam;
 
       float cut(float distanceToCut, float width) {
         return 1.0 - smoothstep(width, width + max(fwidth(distanceToCut), 0.001), abs(distanceToCut));
@@ -76,11 +114,14 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
         float brushed = 0.5 + 0.5 * sin(vMachining.x * 2400.0 + sin(vMachining.y * 68.0) * 0.4);
         brushed = mix(brushed, 0.5, smoothstep(0.00005, 0.00055, fwidth(vMachining.x)));
         float inlay = cut(vMachining.y - 0.25, 0.010);
-        diffuseColor.rgb *= mix(1.85, 1.0, uLight) *
+        vec3 alloyAlbedo = diffuseColor.rgb * mix(1.85, 1.0, uLight) *
           (1.0 - channel * mix(0.67, 0.72, uLight)) *
           (1.0 - plates * mix(0.56, 0.55, uLight));
-        diffuseColor.rgb *= mix(mix(0.88, 1.1, brushed), mix(0.84, 1.12, brushed), uLight);
-        diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.61, 0.23, 0.09) * 0.65, vec3(0.70, 0.24, 0.08), uLight), inlay * 0.73);
+        alloyAlbedo *= mix(mix(0.88, 1.1, brushed), mix(0.84, 1.12, brushed), uLight);
+        alloyAlbedo = mix(alloyAlbedo, mix(vec3(0.61, 0.23, 0.09) * 0.65, vec3(0.70, 0.24, 0.08), uLight), inlay * 0.73);
+        vec3 partShade = uPartColor * mix(0.88, 1.10, smoothstep(0.1, 0.9, vMachining.y)) *
+          (1.0 - channel * 0.35) * (1.0 - plates * 0.28);
+        diffuseColor.rgb = mix(alloyAlbedo, partShade, uVertexColor * uScan);
         diffuseColor.rgb = mix(diffuseColor.rgb, uSignal * 0.75, uSignalChunk * uQuilt * 0.78);
       `)
       .replace("#include <roughnessmap_fragment>", `
@@ -91,6 +132,17 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
         roughnessFactor = clamp(roughnessFactor + channel * 0.28 + plates * 0.22 +
           (brushed - 0.5) * 0.06, 0.08, 0.92);
         roughnessFactor = min(sqrt(roughnessFactor * roughnessFactor + normalVariance), 0.92);
+      `)
+      .replace("#include <normal_fragment_begin>", `
+        #include <normal_fragment_begin>
+        float quantFacet = uQuilt * clamp((1.0 - log2(uQuantLevels + 1.0) / 10.0) * 1.45, 0.0, 0.92);
+        vec3 qCross = cross(dFdx(vViewPosition), dFdy(vViewPosition));
+        float qLen = length(qCross);
+        if (quantFacet > 0.001 && qLen > 0.00001) {
+          vec3 qFlatN = qCross / qLen;
+          if (dot(qFlatN, normal) < 0.0) qFlatN = -qFlatN;
+          normal = normalize(mix(normal, qFlatN, quantFacet));
+        }
       `)
       .replace("#include <opaque_fragment>", `
         float slice = vSculptWorld.y - uScanWorldY;
@@ -112,18 +164,73 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
         vec3 cadLight = mix(ceramic, vec3(0.05, 0.16, 0.32), triangleLine * 0.92) + uSignal * traces * 0.30;
         vec3 cad = mix(cadDark, cadLight, uLight);
         outgoingLight = mix(alloy + etched * uEmber, cad, uWire);
-        outgoingLight += uScan * step(0.0, slice) * triangleLine * vec3(0.26, 0.73, 0.91) * 0.18;
-        outgoingLight += uSignal * sectionHalo * 0.31 + mix(uEmber * 3.6, uSignal * 1.8, uLight) * sectionEdge;
+
         outgoingLight += uQuilt * (1.0 - uWire) * triangleLine * vec3(0.041, 0.070, 0.092);
         outgoingLight += uSignalChunk * uQuilt * uSignal * (0.33 + 0.16 * triangleLine);
-        // Keep derivatives above the discard and the surviving fragments in the opaque depth pass.
-        float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        if (noise >= uNearFade) discard;
+        float crackVis = uQuilt * uQuantMode * (1.0 - smoothstep(0.0, 0.45, uSplit)) *
+          clamp(24.0 / max(uQuantLevels, 1.0), 0.15, 1.0);
+        outgoingLight += vSeam * crackVis * mix(uEmber * 1.6, uSignal * 1.1, uLight);
+
+        float unparsed = smoothstep(0.0, 0.04, slice) * smoothstep(0.30, 0.85, uScan);
+        float wireSolid = clamp(triangleLine * 1.35, 0.0, 1.0);
+        float ghostKeep = mix(1.0, wireSolid, unparsed);
+        vec3 ghostBase = mix(vec3(0.32, 0.78, 0.98), vec3(0.08, 0.30, 0.52), uLight);
+        vec3 ghostTint = mix(ghostBase, uPartColor, uVertexColor * 0.35);
+        outgoingLight = mix(outgoingLight, ghostTint * mix(1.25, 0.95, uLight), unparsed);
+        outgoingLight += uSignalChunk * uScan * uSignal * (0.50 * fresnel + 0.18 * triangleLine);
+        outgoingLight += uSignal * sectionHalo * 0.31 + mix(uEmber * 3.6, uSignal * 1.8, uLight) * sectionEdge;
+
+        // The opaque depth pass combines both masks after all derivative calculations.
+        float keepProb = uNearFade * ghostKeep;
+        if (keepProb < 0.999) {
+          float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          if (noise >= keepProb) discard;
+        }
         #include <opaque_fragment>
       `.replace("HDR_LUMINANCE", luminance));
   };
 
-  return { material, uNearFade };
+  return { material, uNearFade, uSignalChunk, uPartColor };
+}
+
+export function createChunkEdgesMaterial(uniforms: StageUniforms, chunkUniforms: ChunkUniforms) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      ...uniforms,
+      ...chunkUniforms,
+      uDarkEdge: { value: darkBoundary },
+      uLightEdge: { value: lightBoundary },
+      uDarkCrack: { value: darkCrack },
+      uLightCrack: { value: lightCrack },
+    },
+    transparent: true,
+    depthWrite: false,
+    fog: true,
+    vertexShader: quantizationVertex + `
+      #include <fog_pars_vertex>
+      void main() {
+        vec4 mvPosition = modelViewMatrix * vec4(quantizePosition(position), 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }
+    `,
+    fragmentShader: `
+      uniform float uLight, uQuilt, uWire, uQuantMode, uSplit;
+      uniform vec3 uDarkEdge, uLightEdge, uDarkCrack, uLightCrack;
+      #include <fog_pars_fragment>
+      void main() {
+        float crack = uQuantMode * (1.0 - smoothstep(0.0, 0.45, uSplit));
+        float split = smoothstep(0.0, 1.0, uSplit);
+        float edgeOpacity = mix(0.24, mix(0.49, 0.62, uLight), split);
+        float alpha = max(uQuilt * mix(edgeOpacity, 0.85, crack), uWire * mix(0.88, 0.90, uLight));
+        vec3 color = mix(mix(uDarkEdge, uLightEdge, uLight), mix(uDarkCrack, uLightCrack, uLight), uQuilt * crack);
+        gl_FragColor = vec4(color, alpha);
+        ${output}
+        #include <fog_fragment>
+      }
+    `,
+  });
 }
 
 export function createCrystalShader(uniforms: StageUniforms) {

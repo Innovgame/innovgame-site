@@ -136,6 +136,7 @@
     opacity: .52;
   }
   [data-theme="light"] .hero-stamp { opacity: .58; }
+  body:has(.lab-dock[data-placement="hero-top-right"]:not([data-hidden])) .hero-stamp { opacity: 0; pointer-events: none; }
   .hero-stamp-ring { transform-origin: center; animation: stamp-orbit 44s linear infinite paused; }
   .hero-stamp[data-spinning] .hero-stamp-ring { animation-play-state: running; }
   .hero-stamp-ring circle { fill: none; stroke: currentColor; stroke-width: 1; }
