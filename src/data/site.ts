@@ -50,7 +50,6 @@ export const projects: readonly Project[] = [
     code: "3MF",
     subtitle: "浏览器端 3MF 流式解析库",
     name: "fast-3mf-loader",
-    titleLines: ["fast-3mf", "-loader"],
     repository: "Innovgame/fast-3mf-loader",
     githubUrl: "https://github.com/Innovgame/fast-3mf-loader",
     demoUrl: "https://innovgame.github.io/fast-3mf-loader/",

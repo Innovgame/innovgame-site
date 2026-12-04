@@ -1,5 +1,5 @@
 import { ArrowRight } from "lucide-react";
-import type { MouseEvent } from "react";
+import type { CSSProperties, MouseEvent } from "react";
 import { projectAnchor, projectCount, projectHref } from "../data/site";
 import type { PipelineStage, Project } from "../data/site";
 import { DemoButton, ExternalButton, Fraction, Sep } from "./Actions";
@@ -40,6 +40,10 @@ export function ProjectTags({ tags }: { tags: readonly string[] }) {
 export function ProjectCard({ project, index, onOpen }: ProjectCardProps) {
   const titleId = project.name + "-title";
 
+  const titleChars = project.titleLines
+    ? Math.max(...project.titleLines.map((line) => line.length))
+    : project.name.length;
+
   return (
     <article id={projectAnchor(project)} className="project-card" aria-labelledby={titleId}>
       <div className="card-meta" data-fade-unit>
@@ -47,7 +51,15 @@ export function ProjectCard({ project, index, onOpen }: ProjectCardProps) {
         <span className="project-kind">{project.subtitle}</span>
       </div>
       <Fraction index={String(index + 1).padStart(2, "0")} total={projectCount} />
-      <h3 id={titleId} className="project-card-title" lang="en" aria-label={project.name} data-reveal data-fade-unit>
+      <h3
+        id={titleId}
+        className="project-card-title"
+        lang="en"
+        aria-label={project.name}
+        style={{ "--title-chars": titleChars } as CSSProperties}
+        data-reveal
+        data-fade-unit
+      >
         {project.titleLines?.map((line, index) => <span key={index}>{line}</span>) ?? project.name}
       </h3>
       <p className="repo-path font-mono" lang="en" data-fade-unit>{project.repository}</p>

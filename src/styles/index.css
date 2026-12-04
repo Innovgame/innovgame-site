@@ -237,14 +237,14 @@
   .project-intro .section-title { margin-block-start: 10px; }
   .card-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--fg-3); margin-block-end: 22px; }
   .project-kind { color: var(--fg-2); font-size: 14px; }
+  .project-card { container-type: inline-size; }
   .project-card-title {
     margin-block: 18px 10px;
-    font: 760 clamp(44px, 6.4vw, 104px)/.92 var(--font-display);
+    font: 760 clamp(24px, calc(100cqi / max(var(--title-chars, 10) * .56, 6.2)), 96px)/.96 var(--font-display);
     font-stretch: 80%;
     font-variation-settings: "wdth" 80, "wght" 760;
     letter-spacing: -.035em;
-    overflow-wrap: anywhere;
-    text-wrap: pretty;
+    white-space: nowrap;
   }
   .project-card-title span { display: block; }
   .project-card-title span:last-child { text-align: right; }
@@ -411,7 +411,6 @@
     .scroll-hint { grid-column: 1 / -1; margin-block-start: 0; }
     .hero-details { text-align: left; gap: 4px; }
     .story-act .chapter-copy { grid-column: 1 / -1; width: 100%; align-self: start; }
-    .project-card-title { font-size: clamp(44px, 12vw, 88px); }
     .project-actions .architecture-link { margin-inline-start: 0; }
     .contact-frame { padding-block-end: calc(24px + var(--safe-bottom)); }
     .contact-frame [data-slot] { --slot-bottom: inherit; }
