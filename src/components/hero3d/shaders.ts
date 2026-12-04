@@ -14,13 +14,14 @@ export function createShaderUniforms() {
     uTime: { value: 0 },
     uLight: { value: 0 },
     uScan: { value: 0 },
+    uDomStall: { value: 0 },
     uScanY: { value: 0 },
     uScanWorldY: { value: 0 },
     uPulse: { value: 0 },
     uQuilt: { value: 0 },
     uGlobalMin: { value: new THREE.Vector3() },
     uGlobalSize: { value: new THREE.Vector3(1, 1, 1) },
-    uQuantLevels: { value: 31 },
+    uQuantLevels: { value: 63 },
     uQuantMode: { value: 0 },
     uSplit: { value: 0 },
     uVertexColor: { value: 0 },
@@ -42,6 +43,8 @@ const output = `
 const luminance = "vec3(0.2126, 0.7152, 0.0722)";
 
 export type ChunkUniforms = {
+  uChunkBuild: { value: number };
+  uDecodeReveal: { value: number };
   uChunkMin: { value: THREE.Vector3 };
   uChunkSize: { value: THREE.Vector3 };
   uChunkCentroid: { value: THREE.Vector3 };
@@ -97,6 +100,7 @@ export function createAlloy(uniforms: StageUniforms, chunkUniforms: ChunkUniform
     shader.fragmentShader = `
       uniform float uLight, uScan, uScanWorldY, uQuilt, uWire, uSignalChunk, uNearFade;
       uniform float uQuantLevels, uQuantMode, uSplit, uVertexColor;
+      uniform float uDomStall, uChunkBuild, uDecodeReveal;
       uniform vec3 uSignal, uEmber, uAlloyEdge, uPartColor;
       varying vec3 vBarycentric, vSculptWorld;
       varying vec2 vMachining;
@@ -168,20 +172,26 @@ export function createAlloy(uniforms: StageUniforms, chunkUniforms: ChunkUniform
         outgoingLight += uQuilt * (1.0 - uWire) * triangleLine * vec3(0.041, 0.070, 0.092);
         outgoingLight += uSignalChunk * uQuilt * uSignal * (0.33 + 0.16 * triangleLine);
         float crackVis = uQuilt * uQuantMode * (1.0 - smoothstep(0.0, 0.45, uSplit)) *
-          clamp(24.0 / max(uQuantLevels, 1.0), 0.15, 1.0);
+          clamp(38.0 / max(uQuantLevels, 1.0), 0.28, 1.0);
         outgoingLight += vSeam * crackVis * mix(uEmber * 1.6, uSignal * 1.1, uLight);
 
-        float unparsed = smoothstep(0.0, 0.04, slice) * smoothstep(0.30, 0.85, uScan);
+        float unparsed = clamp(max(smoothstep(0.0, 0.04, slice), 1.0 - uChunkBuild), 0.0, 1.0) * smoothstep(0.30, 0.85, uScan);
         float wireSolid = clamp(triangleLine * 1.35, 0.0, 1.0);
         float ghostKeep = mix(1.0, wireSolid, unparsed);
         vec3 ghostBase = mix(vec3(0.32, 0.78, 0.98), vec3(0.08, 0.30, 0.52), uLight);
         vec3 ghostTint = mix(ghostBase, uPartColor, uVertexColor * 0.35);
+        ghostTint = mix(ghostTint, uSignal * mix(0.95, 0.72, uLight), uDomStall * 0.78);
         outgoingLight = mix(outgoingLight, ghostTint * mix(1.25, 0.95, uLight), unparsed);
+        float workerPulse = sin(clamp(uChunkBuild, 0.0, 1.0) * 3.14159) * uScan * (1.0 - uDomStall);
+        outgoingLight += uEmber * workerPulse * (0.35 * fresnel + 0.22 * triangleLine);
+        float decodeFlash = sin(clamp(uDecodeReveal, 0.0, 1.0) * 3.14159) * uQuilt;
+        outgoingLight += mix(vec3(0.28, 0.86, 0.72), uEmber, 0.35) * decodeFlash * (0.45 + 0.55 * triangleLine);
         outgoingLight += uSignalChunk * uScan * uSignal * (0.50 * fresnel + 0.18 * triangleLine);
         outgoingLight += uSignal * sectionHalo * 0.31 + mix(uEmber * 3.6, uSignal * 1.8, uLight) * sectionEdge;
 
-        // The opaque depth pass combines both masks after all derivative calculations.
-        float keepProb = uNearFade * ghostKeep;
+        // Combine coverage in the opaque pass after all derivative calculations.
+        float decodeMask = mix(1.0, smoothstep(0.0, 0.42, uDecodeReveal), uQuilt);
+        float keepProb = uNearFade * ghostKeep * decodeMask;
         if (keepProb < 0.999) {
           float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
           if (noise >= keepProb) discard;
@@ -216,7 +226,7 @@ export function createChunkEdgesMaterial(uniforms: StageUniforms, chunkUniforms:
       }
     `,
     fragmentShader: `
-      uniform float uLight, uQuilt, uWire, uQuantMode, uSplit;
+      uniform float uLight, uQuilt, uWire, uQuantMode, uSplit, uDecodeReveal;
       uniform vec3 uDarkEdge, uLightEdge, uDarkCrack, uLightCrack;
       #include <fog_pars_fragment>
       void main() {
@@ -224,6 +234,7 @@ export function createChunkEdgesMaterial(uniforms: StageUniforms, chunkUniforms:
         float split = smoothstep(0.0, 1.0, uSplit);
         float edgeOpacity = mix(0.24, mix(0.49, 0.62, uLight), split);
         float alpha = max(uQuilt * mix(edgeOpacity, 0.85, crack), uWire * mix(0.88, 0.90, uLight));
+        alpha *= mix(1.0, smoothstep(0.0, 0.35, uDecodeReveal), uQuilt);
         vec3 color = mix(mix(uDarkEdge, uLightEdge, uLight), mix(uDarkCrack, uLightCrack, uLight), uQuilt * crack);
         gl_FragColor = vec4(color, alpha);
         ${output}
@@ -300,7 +311,7 @@ export function createCrystalShader(uniforms: StageUniforms) {
 
 export function createScanShader(uniforms: StageUniforms) {
   return new THREE.ShaderMaterial({
-    uniforms,
+    uniforms: { ...uniforms, uScanOpacity: { value: 1 } },
     side: THREE.DoubleSide,
     transparent: true,
     depthWrite: false,
@@ -316,7 +327,7 @@ export function createScanShader(uniforms: StageUniforms) {
       }
     `,
     fragmentShader: `
-      uniform float uScan, uTime, uLight;
+      uniform float uScan, uTime, uLight, uScanOpacity;
       uniform vec3 uSignal, uEmber;
       varying vec2 vPlane;
       void main() {
@@ -331,7 +342,7 @@ export function createScanShader(uniforms: StageUniforms) {
         float halo = exp(-abs(radius - 2.76) * 19.0);
         float alpha = (ring * mix(0.48, 0.78, uLight) + inner * mix(0.16, 0.34, uLight) +
           divisions * mix(0.20, 0.42, uLight) + halo * mix(0.12, 0.05, uLight) +
-          grid * mix(0.055, 0.09, uLight)) * uScan;
+          grid * mix(0.055, 0.09, uLight)) * uScan * uScanOpacity;
         float aDark = min(alpha, 0.9);
         float aLight = min(alpha * 1.35, 0.92);
         vec3 glow = mix(uSignal, uEmber, tracer) * (2.6 + tracer * 2.0);

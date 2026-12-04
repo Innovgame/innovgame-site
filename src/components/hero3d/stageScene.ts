@@ -7,7 +7,7 @@ import { placeCamera, storyLook } from "./choreography";
 import { createDust, createSculpture } from "./sculpture";
 import { createBackdrop, createFloorShader, createShaderUniforms } from "./shaders";
 import { attachCallout } from "./calloutPins";
-import { chapterMode, chapters, defaultF3mfDemo, projectChapterIndex, unit } from "./story";
+import { chapterMode, chapters, f3mfBench, mqltPresets, projectChapterIndex, unit } from "./story";
 import type { ChapterIndex, DisplayMode, SceneInput, StageStats, StageTelemetry, StoryFrame } from "./story";
 import type { StageBox } from "./stageLayout";
 import type { StoryController } from "./storyScroll";
@@ -25,13 +25,40 @@ type Callbacks = {
 export type StageController = {
   draw(frame: StoryFrame, input: SceneInput): void;
   resetView(): void;
-  getLiveScanProgress(): number;
-  setLiveScanProgress(value: number): void;
   dispose(): void;
 };
 
-const scanDuration = 6.5;
-const scanDwell = 0.75;
+type WaveTiming = { stagger: number; firstWidth: number; secondStart: number; secondWidth: number };
+
+// A lane services one chunk in each wave. The shader and readout share the
+// same sample, even when the display skips a whole window or holds its end.
+function createWaveSampler(count: number, timing: WaveTiming) {
+  const values = Array<number>(count).fill(0);
+  const windows = values.map((_, i) => ({
+    lane: i % 4,
+    start: i % 4 * timing.stagger + (i < 4 ? 0 : timing.secondStart),
+    width: i < 4 ? timing.firstWidth : timing.secondWidth,
+  }));
+  const workers: StageTelemetry["f3mfWorkers"] = [false, false, false, false];
+  const sample = { values, completed: 0, workers };
+  let lastClock = -Infinity;
+  return (clock: number) => {
+    if (clock === lastClock) return sample;
+    lastClock = clock;
+    const busy: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+    sample.completed = 0;
+    for (let i = 0; i < count; i++) {
+      const { lane, start, width } = windows[i];
+      values[i] = clock >= start + width - 1e-9 ? 1 : unit((clock - start) / width);
+      busy[lane] ||= clock >= start && values[i] < 1;
+      if (values[i] === 1) sample.completed++;
+    }
+    sample.workers = busy;
+    return sample;
+  };
+}
+
+const decodeDurationMs = 900;
 
 function disposeObjects(root: THREE.Object3D) {
   const geometries = new Set<THREE.BufferGeometry>();
@@ -210,11 +237,18 @@ export function mountStage(
     let previousMode: SceneInput["mode"] | undefined;
     let previousProject: SceneInput["project"] = null;
     let effectiveMode: DisplayMode = "AUTO";
-    let liveScanProgress: number | undefined;
-    let dwellTimer = 0;
-    let lastPercent = -1;
-    let lastParsedParts = -1;
-    let explodeMix = 0;
+    let scanStarted = 0;
+    let decodeStarted = 0;
+    let scanRun: number | undefined;
+    let decodeRun: number | undefined;
+    let engine: SceneInput["f3mf"]["engine"] | undefined;
+    const sampleBuild = createWaveSampler(chunks, { stagger: .05, firstWidth: .31, secondStart: .42, secondWidth: .38 });
+    const sampleDecode = createWaveSampler(chunks, { stagger: .06, firstWidth: .34, secondStart: .36, secondWidth: .36 });
+    let lastTelemetry: StageTelemetry | undefined;
+    let lastDecodeProgress = -1;
+    let nextVisualSample = -Infinity;
+    let visualTime = 0;
+    const visualOrbit = { x: 0, y: 0, yaw: 0, pitch: 0 };
     let drawerChapter: ChapterIndex = 0;
     let lastReadout = -Infinity;
     let focused = 0;
@@ -222,6 +256,7 @@ export function mountStage(
     let modeTransition: { start: number; scan: number; quilt: number; wire: number } | undefined;
     let pulseStart = -Infinity;
     let performanceLevel = 0;
+    let lastFrameTime: number | undefined;
     let averageDt = 1 / 60;
     let slowFor = 0;
     let theme = Number(document.documentElement.dataset.theme === "light");
@@ -234,7 +269,7 @@ export function mountStage(
       hitTest.setFromCamera(pixel.set(x / width * 2 - 1, 1 - y / height * 2), camera);
       if (effectiveMode === "3MF" || effectiveMode === "MQLT") {
         const picked = hitTest.intersectObjects(chunkMeshes, false).find(({ object }) =>
-          object.visible && sculpture.chunkFade(object.userData.chunkIndex) >= 0.15);
+          sculpture.canPickChunk(object.userData.chunkIndex));
         if (picked) {
           pulseStart = performance.now();
           callbacks.pickPart(effectiveMode, picked.object.userData.chunkIndex);
@@ -246,27 +281,6 @@ export function mountStage(
         callbacks.nextMode();
       }
     });
-
-    function updateScan({ progress, playing }: SceneInput["f3mf"], dt: number) {
-      liveScanProgress ??= unit(progress);
-      if (still || !playing) {
-        liveScanProgress = unit(progress);
-        dwellTimer = 0;
-      } else if (effectiveMode === "3MF") {
-        const remaining = (1 - liveScanProgress) * scanDuration;
-        if (dt < remaining - 1e-9) {
-          liveScanProgress += dt / scanDuration;
-        } else {
-          liveScanProgress = 1;
-          dwellTimer += Math.max(0, dt - remaining);
-          if (dwellTimer >= scanDwell - 1e-9) {
-            liveScanProgress = Math.max(0, (dwellTimer - scanDwell) / scanDuration);
-            dwellTimer = 0;
-          }
-        }
-      }
-      return liveScanProgress;
-    }
 
     function resize() {
       const nextWidth = Math.max(1, host.clientWidth);
@@ -294,6 +308,7 @@ export function mountStage(
     }
 
     function resetFrameTiming() {
+      lastFrameTime = undefined;
       averageDt = 1 / 60;
       slowFor = 0;
     }
@@ -303,8 +318,9 @@ export function mountStage(
         resetFrameTiming();
         return;
       }
-      if (!ready || performanceLevel === 2) return;
+      if (!ready) return;
       averageDt = THREE.MathUtils.lerp(averageDt, dt, 2 / (45 + 1));
+      if (performanceLevel === 2) return;
       const threshold = performanceLevel === 0 ? 0.0265 : 0.033;
       slowFor = averageDt > threshold ? slowFor + dt : 0;
       if (slowFor <= 1.5) return;
@@ -321,8 +337,13 @@ export function mountStage(
       if (disposed || document.hidden) return;
       try {
         const { now, dt, progress, chapter, reduced } = frame;
+        const resumeMotion = still && !reduced;
         still = reduced;
-        adaptPerformance(dt);
+        // StoryFrame.dt is capped for camera damping. Measure the actual
+        // interval for FPS and quality, excluding time spent parked or hidden.
+        const realDt = lastFrameTime === undefined ? dt : (now - lastFrameTime) / 1000;
+        lastFrameTime = now;
+        adaptPerformance(realDt);
         const step = (value: number, goal: number, speed: number) => still || !ready ? goal : THREE.MathUtils.damp(value, goal, speed, dt);
         if (input.project) drawerChapter = projectChapterIndex(input.project);
         focused = step(focused, Number(input.project !== null), 9);
@@ -366,12 +387,36 @@ export function mountStage(
         uniforms.uTime.value = time;
         uniforms.uPulse.value = (1 - unit((now - pulseStart) / 180)) ** 2;
 
+        const previousEffectiveMode = effectiveMode;
         effectiveMode = input.project || input.mode === "AUTO"
           ? chapterMode(chapters[input.project ? drawerChapter : chapter])
           : input.mode;
         const { f3mf, mqlt } = input;
-        const activeScanProgress = updateScan(f3mf, dt);
-        explodeMix = step(explodeMix, Number(f3mf.explode), 10);
+        const scanning = effectiveMode === "3MF";
+        const decoding = effectiveMode === "MQLT";
+        const entered = previousEffectiveMode !== effectiveMode || resumeMotion;
+        const restartScan = scanning && (entered || engine !== f3mf.engine || scanRun !== f3mf.runId);
+        if (restartScan) scanStarted = now;
+        if (decoding && (entered || decodeRun !== mqlt.decodeRunId)) decodeStarted = now;
+        engine = f3mf.engine;
+        scanRun = f3mf.runId;
+        decodeRun = mqlt.decodeRunId;
+
+        const bench = f3mfBench[engine];
+        const preset = mqltPresets[mqlt.bits];
+        const scanProgress = !scanning ? 1 : still ? (f3mf.reducedStage === "mid" ? .62 : 1) : unit((now - scanStarted) / bench.durationMs);
+        const domPending = scanning && engine === "dom" && scanProgress < .96;
+        const domStallActive = !still && domPending;
+        // DOM has only the empty and assembled poses. At zero only lane 0 is busy.
+        const buildProgress = engine === "dom" ? Number(!domPending) : scanProgress;
+        const scanWave = sampleBuild(buildProgress);
+        const decodeProgress = decoding && !still ? unit((now - decodeStarted) / decodeDurationMs) : 1;
+        const decodeWave = sampleDecode(decodeProgress * decodeDurationMs / 1000);
+        const parsedParts = scanWave.completed;
+        const elapsedSec = bench.benchSec * scanProgress;
+        const memoryMb = engine === "dom"
+          ? Math.round(THREE.MathUtils.lerp(58, bench.peakMb, unit(scanProgress / .96)))
+          : scanProgress === 1 ? bench.peakMb : Math.round(58 + (bench.peakMb - 58) * ((scanProgress * chunks) % 1));
         uniforms.uVertexColor.value = step(uniforms.uVertexColor.value, Number(f3mf.shading === "vertex"), 10);
         uniforms.uQuantLevels.value = 2 ** mqlt.bits - 1;
         const quantMode = Number(mqlt.quantMode === "per-chunk");
@@ -383,13 +428,20 @@ export function mountStage(
         uniforms.uSplit.value = Math.abs(splitMix - split) < 0.0001 ? split : splitMix;
         turntable.step(frame, effectiveMode);
         const { orbit } = turntable;
+        // Only the displayed pose is held. Input, benchmark time, and the
+        // quality governor continue at the real frame cadence.
+        if (!domStallActive || restartScan || now >= nextVisualSample) {
+          visualTime = time;
+          Object.assign(visualOrbit, orbit);
+          nextVisualSample = domStallActive ? now + 1000 / 6 : -Infinity;
+        }
         const sculptureBox = frame.drawerBox ?? frame.box;
         smoothedBox.left = step(smoothedBox.left, sculptureBox.left, 10);
         smoothedBox.right = step(smoothedBox.right, sculptureBox.right, 10);
         smoothedBox.top = step(smoothedBox.top, sculptureBox.top, 10);
         smoothedBox.bottom = step(smoothedBox.bottom, sculptureBox.bottom, 10);
         const push = reduced ? 1 : THREE.MathUtils.lerp(1, .94, frame.hold);
-        const framing = placeCamera(camera, look.pose, width, height, smoothedBox, orbit, frame.opening, push);
+        const framing = placeCamera(camera, look.pose, width, height, smoothedBox, visualOrbit, frame.opening, push);
         backdrop.material.uniforms.uHotspot.value.set(framing.x, framing.y);
         // The opening uses one CSS light field. Chapters and active modes blend in the shader.
         const backdropOpacity = unit(Math.max(frame.coordinate, uniforms.uScan.value, uniforms.uQuilt.value, uniforms.uWire.value));
@@ -404,8 +456,10 @@ export function mountStage(
         fill.groundColor.copy(darkGround).lerp(lightGround, theme);
         fill.intensity = THREE.MathUtils.lerp(0.68, 0.60, theme);
         dust.position.set(-orbit.x * 0.18, orbit.y * 0.11, 0);
-        const { bound, parsedParts } = sculpture.update(
-          time, progress, activeScanProgress, explodeMix, effectiveMode, input, still || !ready ? 0 : dt,
+        const bound = sculpture.update(
+          visualTime, progress, effectiveMode, input,
+          { chunkBuilds: scanWave.values, domStall: domPending, scanProgress: buildProgress, decodeReveals: decodeWave.values },
+          still || !ready ? 0 : dt,
         );
         const scale = Math.max(.0001, framing.maxModelRadius / bound * .91);
         group.visible = framing.maxModelRadius > .01;
@@ -433,11 +487,20 @@ export function mountStage(
           callbacks.ready({ revision: THREE.REVISION, triangles, vertices, chunks, chunkTriangles });
         }
 
-        const percent = Math.round(activeScanProgress * 100);
-        if (percent !== lastPercent || parsedParts !== lastParsedParts) {
-          lastPercent = percent;
-          lastParsedParts = parsedParts;
-          callbacks.telemetry({ f3mfProgress: activeScanProgress, f3mfPercent: percent, f3mfParsedParts: parsedParts });
+        const percent = scanProgress === 1 ? 100 : Math.floor(scanProgress * 100);
+        const fps = domStallActive ? 6 : Math.round(1 / averageDt);
+        const decodeMs = Math.round(preset.decodeMs * decodeProgress);
+        if (!lastTelemetry || lastTelemetry.f3mfEngine !== engine || lastTelemetry.f3mfProgress !== scanProgress ||
+            lastTelemetry.f3mfBlocked !== domStallActive || lastTelemetry.f3mfFps !== fps ||
+            lastDecodeProgress !== decodeProgress || lastTelemetry.mqltElapsedMs !== decodeMs) {
+          lastDecodeProgress = decodeProgress;
+          lastTelemetry = {
+            f3mfEngine: engine, f3mfProgress: scanProgress, f3mfPercent: percent, f3mfParsedParts: parsedParts,
+            f3mfElapsedSec: elapsedSec, f3mfMemoryMb: memoryMb, f3mfFps: fps, f3mfBlocked: domStallActive,
+            f3mfWorkers: scanWave.workers, mqltDecoding: decodeProgress < 1, mqltDecodedCount: decodeWave.completed,
+            mqltElapsedMs: decodeMs, mqltWorkers: decodeWave.workers,
+          };
+          callbacks.telemetry(lastTelemetry);
         }
 
         if ((effectiveMode === "3MF" || effectiveMode === "MQLT") &&
@@ -446,19 +509,22 @@ export function mountStage(
           let label: string;
           if (effectiveMode === "MQLT") {
             const status = mqlt.quantMode === "shared" ? "WATERTIGHT" : mqlt.split <= 0.25 ? "SEAM CRACK" : "PER-CHUNK";
-            label = `CHUNK 0${mqlt.selectedChunk + 1} · ${triangleLabels[mqlt.selectedChunk]} TRIS · ${mqlt.bits}-BIT · ${status}`;
+            const kb = Math.round(preset.sizeMb * 1024 * chunkTriangles[mqlt.selectedChunk] / triangles);
+            label = `CHUNK 0${mqlt.selectedChunk + 1} · ${triangleLabels[mqlt.selectedChunk]} TRIS · ${kb} KB · ${status}`;
           } else if (index !== null) {
-            label = `PART 0${index + 1} · W${(index % 4) + 1} · ${triangleLabels[index]} TRIS`;
+            const lane = engine === "sax" ? `W${index % 4 + 1}` : "MAIN";
+            label = `PART 0${index + 1} · ${lane} · ${triangleLabels[index]} TRIS`;
           } else {
-            label = parsedParts === 8 && percent >= 99 ? "3MF ASSEMBLED · 8/8 PARTS" : `SAX STREAM · PARTS ${parsedParts}/8 · ${percent}%`;
+            const action = engine === "sax" ? (percent === 100 ? "COMPLETE" : `STREAM ${parsedParts}/8`)
+              : domPending ? "MAIN BLOCKED" : percent === 100 ? "COMPLETE" : "ASSEMBLED";
+            label = `${engine.toUpperCase()} ${action} · ${elapsedSec.toFixed(2)} s · ${memoryMb} MB`;
           }
           const dock = document.querySelector<HTMLElement>(".lab-dock:not([data-hidden])");
-          const pinBox = dock?.checkVisibility?.()
-            ? dock.dataset.placement === "hero-top-right"
-              ? { ...smoothedBox, top: smoothedBox.top + 104 }
-              : { ...smoothedBox, bottom: smoothedBox.bottom - 104 }
-            : smoothedBox;
-          const point = sculpture.pinPosition(index, pinWorld, time);
+          const inset = dock ? Math.min(148, dock.offsetHeight + 12) : 0;
+          const pinBox = dock?.dataset.placement === "hero-top-right"
+            ? { ...smoothedBox, top: smoothedBox.top + inset }
+            : { ...smoothedBox, bottom: smoothedBox.bottom - inset };
+          const point = sculpture.pinPosition(index, pinWorld, visualTime);
           const ignoreSurface = chunkMeshes.find((mesh) => mesh.userData.chunkIndex === index) ?? null;
           callout.place(label, point, camera, pinBox, width, height, still, ignoreSurface);
         } else {
@@ -495,12 +561,6 @@ export function mountStage(
     return {
       draw,
       resetView: turntable.reset,
-      getLiveScanProgress: () => liveScanProgress ?? defaultF3mfDemo(still).progress,
-      setLiveScanProgress(value) {
-        liveScanProgress = unit(value);
-        dwellTimer = 0;
-        story.invalidate();
-      },
       dispose,
     };
   } catch {

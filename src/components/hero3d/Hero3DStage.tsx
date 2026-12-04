@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import { projectSide } from "../../data/site";
 import { compactLabQuery, formatTriangles, LabDock, partNumber, partWorker } from "./LabDock";
-import type { ScanReadout } from "./LabDock";
+import type { LabReadout } from "./LabDock";
 import type { StageController } from "./stageScene";
 import type { StageBox } from "./stageLayout";
 import { chapterMode, chapters, closingChapterIndex, defaultF3mfDemo, defaultMqltDemo, modeLabels, modes, projectChapterIndex } from "./story";
@@ -57,8 +57,8 @@ function StaticSculpture() {
           <stop offset="1" style={{ stopColor: "var(--fb-a4)" }} />
         </linearGradient>
         <radialGradient id="fallback-heat">
-          <stop stopColor="#FFB980" stopOpacity=".72" />
-          <stop offset="1" stopColor="#F26A2E" stopOpacity="0" />
+          <stop stopColor="var(--instrument-needle)" stopOpacity=".72" />
+          <stop offset="1" stopColor="var(--signal)" stopOpacity="0" />
         </radialGradient>
         <pattern id="fallback-ticks" width="11" height="11" patternUnits="userSpaceOnUse">
           <path d="M0 0H3M0 0V3" stroke="currentColor" strokeOpacity=".35" />
@@ -71,15 +71,15 @@ function StaticSculpture() {
       <ellipse cx="360" cy="360" rx="302" ry="161" transform="rotate(48 360 360)" stroke="currentColor" strokeOpacity=".35" />
       <path d="M144 490c113 27 375-117 423-221M487 258c39 53 63 105 72 153" stroke="var(--signal)" strokeWidth="2" />
       <circle cx="360" cy="360" r="125" fill="url(#fallback-heat)" />
-      <path d="m359 307 47 57-48 55-44-55 45-57Zm0 0 1 92m-46-35 46 35 46-35m-48 55 2-20" stroke="#FF9A66" strokeWidth="1.5" />
+      <path d="m359 307 47 57-48 55-44-55 45-57Zm0 0 1 92m-46-35 46 35 46-35m-48 55 2-20" stroke="var(--signal-ink)" strokeWidth="1.5" />
       <use href="#fallback-knot" style={{ stroke: "var(--fb-outline)" }} strokeWidth="65" strokeLinejoin="round" />
       <use href="#fallback-knot" stroke="url(#fallback-alloy)" strokeWidth="60" strokeLinejoin="round" />
       <use href="#fallback-knot" stroke="url(#fallback-ticks)" strokeWidth="55" strokeLinejoin="round" />
       <use href="#fallback-knot" style={{ stroke: "var(--fb-edge)" }} strokeWidth="1.5" strokeOpacity=".85" />
       <use href="#fallback-knot" stroke="var(--signal)" strokeWidth="2" strokeDasharray="40 167 15 195" />
       <path d="M78 360h68m429 0h69M360 78v36m0 490v35" stroke="currentColor" strokeOpacity=".5" />
-      <circle cx="618" cy="255" r="4" fill="#F26A2E" />
-      <circle cx="154" cy="456" r="3" fill="#F26A2E" />
+      <circle cx="618" cy="255" r="4" fill="var(--signal)" />
+      <circle cx="154" cy="456" r="3" fill="var(--signal)" />
     </svg>
   );
 }
@@ -104,8 +104,8 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
   const [chunkTriangles, setChunkTriangles] = useState<StageStats["chunkTriangles"]>([]);
   const [expanded, setExpanded] = useState(false);
   const input = useRef<SceneInput>({ mode, project, f3mf, mqlt });
-  const scanTelemetry = useRef<StageTelemetry | null>(null);
-  const scanReadout = useRef<ScanReadout>(null);
+  const latestTelemetry = useRef<StageTelemetry | null>(null);
+  const labReadout = useRef<LabReadout>(null);
   const chapterRef = useRef(0);
   const stage = useRef<StageController | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -147,24 +147,17 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
   }
 
   function writeTelemetry(telemetry: StageTelemetry) {
-    scanTelemetry.current = telemetry;
-    scanReadout.current?.(telemetry);
+    latestTelemetry.current = telemetry;
+    labReadout.current?.(telemetry);
   }
 
   function changeF3mf(patch: Partial<F3mfDemoState>) {
     const next = { ...input.current.f3mf, ...patch };
+    if (patch.engine && patch.engine !== input.current.f3mf.engine) {
+      announce(patch.engine === "sax" ? "已切换到 SAX + Worker 并行流式解析" : "已切换到传统 DOM 单线程对照");
+    }
     if (patch.selectedPart === null && input.current.f3mf.selectedPart !== null) announce("已取消选中分件");
     input.current.f3mf = next;
-    if (patch.progress !== undefined) {
-      stage.current?.setLiveScanProgress(next.progress);
-      if (scanTelemetry.current) {
-        writeTelemetry({
-          ...scanTelemetry.current,
-          f3mfProgress: next.progress,
-          f3mfPercent: Math.round(next.progress * 100),
-        });
-      }
-    }
     setF3mf(next);
     story.current?.invalidate();
   }
@@ -176,24 +169,31 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
     story.current?.invalidate();
   }
 
-  function seekScan(progress: number) {
-    changeF3mf({ progress, playing: false });
-  }
-
   function toggleScan() {
     const scan = input.current.f3mf;
     if (reduced) {
-      const next = scan.progress + 0.125;
-      seekScan(next > 1 ? 0.125 : next);
-      return;
+      const reducedStage = scan.reducedStage === "mid" ? "done" : "mid";
+      changeF3mf({ reducedStage });
+      announce(reducedStage === "done" ? "已显示解析完成阶段" : "已显示解析中间阶段");
+    } else {
+      changeF3mf({ runId: scan.runId + 1 });
+      announce("已重跑 3MF 解析对比");
     }
-    const progress = stage.current?.getLiveScanProgress() ?? scan.progress;
-    if (scan.playing) seekScan(progress);
-    else changeF3mf(progress >= 0.99 ? { progress: 0, playing: true } : { playing: true });
+  }
+
+  function replayDecode() {
+    changeMqlt({ decodeRunId: input.current.mqlt.decodeRunId + 1 });
+    announce(reduced ? "4-Worker 并行解码已完成" : "已开始 4-Worker 并行解码");
   }
 
   function changeQuantMode(quantMode: QuantMode) {
-    if (quantMode === input.current.mqlt.quantMode) return;
+    const current = input.current.mqlt;
+    if (quantMode === "per-chunk" && current.split > 0.05) {
+      changeMqlt({ quantMode, split: 0 });
+      announce("已收拢分块并切换到独立裂边");
+      return;
+    }
+    if (quantMode === current.quantMode) return;
     changeMqlt({ quantMode });
     announce(quantMode === "shared" ? "已切换到共享量化" : "已切换到独立裂边");
   }
@@ -204,10 +204,8 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
     const motion = window.matchMedia(motionQuery);
     function syncMotion() {
       setReduced(motion.matches);
-      if (motion.matches && input.current.f3mf.playing) {
-        const scan = input.current.f3mf;
-        const progress = stage.current?.getLiveScanProgress() ?? scan.progress;
-        input.current.f3mf = { ...scan, progress, playing: false };
+      if (motion.matches) {
+        input.current.f3mf = { ...input.current.f3mf, reducedStage: "mid" };
         setF3mf(input.current.f3mf);
       }
       story.current?.invalidate();
@@ -241,8 +239,13 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
     compact.addEventListener("change", collapseOnCompact);
 
     let railProgress = NaN;
+    let labScroll = NaN;
     let lastBox: StageBox | undefined;
     const unsubscribe = timeline.subscribe((frame) => {
+      if (frame.mobile && labScroll !== frame.scroll) {
+        labScroll = frame.scroll;
+        timeline.root.style.setProperty("--lab-scroll", labScroll + "px");
+      }
       if (railProgress !== frame.progress) {
         railProgress = frame.progress;
         rail.current?.style.setProperty("--story-progress", String(railProgress));
@@ -299,7 +302,8 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
             const selectedPart = input.current.f3mf.selectedPart === chunkIndex ? null : chunkIndex;
             changeF3mf({ selectedPart });
             if (selectedPart !== null) {
-              announce(`已选中分件 ${partNumber(chunkIndex)}，Worker ${partWorker(chunkIndex)}，${formatTriangles(partTriangles[chunkIndex])} 三角面`);
+              const lane = input.current.f3mf.engine === "sax" ? `Worker ${partWorker(chunkIndex)}` : "主线程";
+              announce(`已选中分件 ${partNumber(chunkIndex)}，${lane}，${formatTriangles(partTriangles[chunkIndex])} 三角面`);
             }
           } else {
             const { bits, quantMode, split } = input.current.mqlt;
@@ -378,13 +382,13 @@ export function Hero3DStage({ project, story, onStats, onChapterChange }: {
       </nav>
 
       {(effectiveMode === "3MF" || effectiveMode === "MQLT") && (
-        <LabDock ref={scanReadout} mode={effectiveMode} placement={labPlacement} hidden={labHidden}
+        <LabDock ref={labReadout} mode={effectiveMode} placement={labPlacement} hidden={labHidden}
           expanded={expanded} reduced={reduced} f3mf={f3mf} mqlt={mqlt} chunkTriangles={chunkTriangles}
-          telemetry={scanTelemetry} onExpand={() => {
+          telemetry={latestTelemetry} onExpand={() => {
             setExpanded((current) => !current);
             story.current?.invalidate();
           }}
-          onScanToggle={toggleScan} onScanSeek={seekScan} onF3mfChange={changeF3mf}
+          onScanToggle={toggleScan} onDecode={replayDecode} onF3mfChange={changeF3mf}
           onMqltChange={changeMqlt} onQuantModeChange={changeQuantMode} />
       )}
 

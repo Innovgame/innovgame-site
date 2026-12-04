@@ -1,19 +1,20 @@
-import { ChevronDown, ChevronUp, Link, Pause, Play, StepForward, Unlink, X } from "lucide-react";
-import { useId, useImperativeHandle, useRef } from "react";
-import type { CSSProperties, KeyboardEvent, Ref, RefObject } from "react";
+import { ArrowLeftRight, ChevronDown, ChevronUp, Link, RotateCw, StepForward, Unlink, X, Zap } from "lucide-react";
+import { useId, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import type { KeyboardEvent, Ref, RefObject } from "react";
+import { f3mfBench, mqltBenchRawMb, mqltPresets } from "./story";
 import type { F3mfDemoState, MqltDemoState, QuantBits, QuantMode, StageTelemetry } from "./story";
 
 export const compactLabQuery = "(width < 768px), (768px <= width < 1024px) and (orientation: portrait), (768px <= width < 1024px) and (orientation: landscape) and (height < 640px)";
 
-const shadingOptions = [
-  { value: "alloy", label: "合金" },
-  { value: "vertex", label: "顶点色" },
+const engineOptions = [
+  { value: "sax", label: "SAX + Worker" },
+  { value: "dom", label: "DOM 单线程" },
 ] as const;
 const quantOptions = [
   { value: "shared", label: "共享量化" },
   { value: "per-chunk", label: "独立裂边" },
 ] as const;
-const bitPresets: readonly QuantBits[] = [4, 5, 6, 8, 10];
+const bitPresets: readonly QuantBits[] = [4, 6, 8, 10];
 const bitOptions = bitPresets.map((value) => ({ value, label: value + "b" }));
 const iconStyle = { strokeWidth: 1.5, absoluteStrokeWidth: true, "aria-hidden": true } as const;
 const triangleFormatter = new Intl.NumberFormat("en-US");
@@ -22,10 +23,10 @@ export const partNumber = (index: number) => String(index + 1).padStart(2, "0");
 export const partWorker = (index: number) => index % 4 + 1;
 
 type LabPlacement = "hero-top-right" | "stage-left" | "stage-right";
-export type ScanReadout = (telemetry: StageTelemetry) => void;
+export type LabReadout = (telemetry: StageTelemetry) => void;
 
 type LabDockProps = {
-  ref: Ref<ScanReadout>;
+  ref: Ref<LabReadout>;
   mode: "3MF" | "MQLT";
   placement: LabPlacement;
   hidden: boolean;
@@ -37,7 +38,7 @@ type LabDockProps = {
   telemetry: RefObject<StageTelemetry | null>;
   onExpand: () => void;
   onScanToggle: () => void;
-  onScanSeek: (progress: number) => void;
+  onDecode: () => void;
   onF3mfChange: (patch: Partial<F3mfDemoState>) => void;
   onMqltChange: (patch: Partial<MqltDemoState>) => void;
   onQuantModeChange: (mode: QuantMode) => void;
@@ -69,7 +70,7 @@ function RadioGroup<T extends string | number>({ label, options, value, onChange
   return (
     <div className="lab-segments" role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
       {options.map((option) => (
-        <button key={option.value} type="button" role="radio" aria-checked={value === option.value}
+        <button key={option.value} value={option.value} type="button" role="radio" aria-checked={value === option.value}
           tabIndex={value === option.value ? 0 : -1} data-signal={signalValue === option.value ? "" : undefined}
           onClick={() => onChange(option.value)}>
           {option.label}
@@ -79,78 +80,116 @@ function RadioGroup<T extends string | number>({ label, options, value, onChange
   );
 }
 
+function writeText(node: HTMLElement | null, value: string) {
+  if (node && node.textContent !== value) node.textContent = value;
+}
+
+function writeTone(node: HTMLElement | null, tone: string) {
+  if (node && node.dataset.tone !== tone) node.dataset.tone = tone;
+}
+
 export function LabDock({
   ref, mode, placement, hidden, expanded, reduced, f3mf, mqlt, chunkTriangles, telemetry,
-  onExpand, onScanToggle, onScanSeek, onF3mfChange, onMqltChange, onQuantModeChange,
+  onExpand, onScanToggle, onDecode, onF3mfChange, onMqltChange, onQuantModeChange,
 }: LabDockProps) {
   const controlsId = useId();
-  const scanSlider = useRef<HTMLInputElement>(null);
-  const scanPercent = useRef<HTMLSpanElement>(null);
-  const scanParts = useRef<HTMLSpanElement>(null);
-  const compactParts = useRef<HTMLSpanElement>(null);
-  const streaming = f3mf.selectedPart === null;
+  const dock = useRef<HTMLElement>(null);
+  const replayButton = useRef<HTMLButtonElement>(null);
+  const summary = useRef<HTMLSpanElement>(null);
+  const time = useRef<HTMLSpanElement>(null);
+  const memory = useRef<HTMLSpanElement>(null);
+  const frameRate = useRef<HTMLSpanElement>(null);
+  const memoryBar = useRef<HTMLSpanElement>(null);
+  const workers = useRef<HTMLSpanElement>(null);
+  const decodeTime = useRef<HTMLSpanElement>(null);
 
-  useImperativeHandle(ref, () => {
-    function writeScan({ f3mfPercent, f3mfParsedParts }: StageTelemetry) {
-      const slider = scanSlider.current;
-      if (!slider) return;
-      const value = String(f3mfPercent);
-      const percent = value + "%";
-      if (slider.value !== value) slider.value = value;
-      if (slider.getAttribute("aria-valuetext") !== percent) {
-        slider.setAttribute("aria-valuetext", percent);
-        slider.style.setProperty("--pct", percent);
-      }
-      if (scanPercent.current && scanPercent.current.textContent !== percent) scanPercent.current.textContent = percent;
-      const parts = `PARTS ${f3mfParsedParts}/8 · ${percent}`;
-      if (compactParts.current && compactParts.current.textContent !== parts) compactParts.current.textContent = parts;
-      if (scanParts.current && streaming) {
-        const readout = parts + " · 4 WORKERS";
-        if (scanParts.current.textContent !== readout) scanParts.current.textContent = readout;
-      }
-    }
-    if (telemetry.current) writeScan(telemetry.current);
-    return writeScan;
-  });
-
-  const scanAction = reduced ? "步进解析层" : f3mf.playing ? "暂停扫描" : "播放扫描";
-  const ScanIcon = reduced ? StepForward : f3mf.playing ? Pause : Play;
-  const scanButton = (
-    <button className="lab-icon-button lab-scan-action" type="button" aria-label={scanAction}
-      title={reduced ? "步进解析层（每步 12.5%）" : scanAction} onClick={onScanToggle}>
-      <ScanIcon size={15} {...iconStyle} />
-    </button>
-  );
-  const shared = mqlt.quantMode === "shared";
-  const seam = !shared && mqlt.split <= 0.25;
-  const quantStatus = shared ? "WATERTIGHT" : seam ? "SEAM CRACK" : "PER-CHUNK";
-  const quantTone = shared ? "success" : seam ? "signal" : undefined;
-  const QuantIcon = shared ? Unlink : Link;
-  const nextQuantMode = shared ? "per-chunk" : "shared";
-  const quantAction = shared ? "切换到独立裂边" : "切换到共享量化";
-  const splitPercent = Math.round(mqlt.split * 100) + "%";
+  const scan = mode === "3MF";
+  const dom = f3mf.engine === "dom";
   const part = f3mf.selectedPart;
   const chunk = mqlt.selectedChunk;
+  const split = mqlt.split > 0.05;
+  const shared = mqlt.quantMode === "shared";
+  const seam = !shared && mqlt.split <= 0.25;
+  const compactStatus = shared ? "0缝隙" : seam ? "CRACK" : "PER-CHUNK";
+  const preset = mqltPresets[mqlt.bits];
+  const saving = `-${Math.round(preset.savedPct)}%`;
+  const totalTris = chunkTriangles.reduce((sum, count) => sum + count, 0);
+  const chunkKb = totalTris > 0 && chunkTriangles[chunk] !== undefined
+    ? Math.round(chunkTriangles[chunk] / totalTris * preset.sizeMb * 1024) : "—";
+
+  useLayoutEffect(() => {
+    const panel = dock.current;
+    if (!panel) return;
+    // Reserve the actual height in the mobile reading area, including wrapped text and browser zoom.
+    const root = document.documentElement.style;
+    root.setProperty("--lab-height", panel.getBoundingClientRect().height + "px");
+    const observer = new ResizeObserver(([entry]) => {
+      root.setProperty("--lab-height", entry.borderBoxSize[0].blockSize + "px");
+    });
+    observer.observe(panel, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      root.removeProperty("--lab-height");
+    };
+  }, [expanded, hidden, mode]);
+
+  useImperativeHandle(ref, () => {
+    function write(data: StageTelemetry) {
+      if (scan) {
+        const { f3mfEngine, f3mfMemoryMb: mb, f3mfElapsedSec, f3mfBlocked: blocked } = data;
+        const seconds = f3mfElapsedSec.toFixed(2) + "s";
+        const dom = f3mfEngine === "dom";
+        const ratio = (mb / f3mfBench.sax.peakMb).toFixed(1);
+        writeText(time.current, seconds);
+        writeText(memory.current, dom ? `${mb}MB · ${ratio}×` : `${mb}MB`);
+        writeTone(memory.current, dom ? "signal" : "normal");
+        const fps = data.f3mfFps;
+        writeText(frameRate.current, blocked ? `${fps} FPS · BLOCKED` : `${fps} FPS · 0ms`);
+        writeTone(frameRate.current, blocked ? "signal" : "success");
+        if (memoryBar.current) {
+          const width = Number((mb / f3mfBench.maxMemoryMb * 100).toFixed(2)) + "%";
+          if (memoryBar.current.style.width !== width) memoryBar.current.style.width = width;
+          writeTone(memoryBar.current, mb > 160 ? "signal" : "success");
+        }
+        const tail = dom ? (blocked ? " · BLOCK" : "") : ` · ${fps}FPS`;
+        writeText(summary.current, `${f3mfEngine.toUpperCase()} ${seconds} · ${mb}MB${tail}`);
+      } else {
+        const elapsed = data.mqltElapsedMs + "ms";
+        writeText(decodeTime.current, elapsed);
+        writeText(summary.current, `${saving} · ${elapsed} · ${compactStatus}`);
+      }
+      const active = scan ? data.f3mfWorkers : data.mqltWorkers;
+      const tone = scan && data.f3mfEngine === "dom" ? "signal" : "success";
+      const pool = workers.current;
+      if (pool) {
+        const busy = [];
+        for (let i = 0; i < active.length; i++) {
+          if (active[i]) busy.push("W" + (i + 1));
+          writeTone(pool.children[i] as HTMLElement, active[i] ? tone : "idle");
+        }
+        const label = busy.length ? busy.join("、") + " 活跃" : "所有通道空闲";
+        if (pool.ariaLabel !== label) pool.ariaLabel = label;
+      }
+    }
+    if (telemetry.current) write(telemetry.current);
+    return write;
+  }, [scan, saving, compactStatus, telemetry]);
+
+  const ScanIcon = reduced ? StepForward : RotateCw;
+  const QuickIcon = scan ? ArrowLeftRight : shared ? Unlink : Link;
+  const quickLabel = scan ? (dom ? "切换到 SAX + Worker" : "切换到 DOM 单线程") : (shared ? "切换到独立裂边" : "切换到共享量化");
 
   return (
-    <section className="lab-dock" data-lenis-prevent data-mode={mode} data-placement={placement}
+    <section ref={dock} className="lab-dock" data-lenis-prevent data-mode={mode} data-placement={placement}
       data-expanded={expanded} data-hidden={hidden ? "" : undefined}
-      aria-label={mode === "3MF" ? "3MF Stream Lab" : "MQLT Quant Lab"}>
+      aria-label={scan ? "3MF Stream Lab" : "MQLT Quant Lab"}>
       <div className="lab-compact">
         <span className="lab-mode hud" lang="en">{mode}</span>
-        {mode === "3MF" ? (
-          <span key="stream" ref={compactParts} className="lab-summary hud" lang="en" />
-        ) : (
-          <span key="quant" className="lab-summary hud" lang="en">{mqlt.bits}b · <span className="lab-status" data-tone={quantTone}>{quantStatus}</span></span>
-        )}
-        <div className="lab-quick-action">
-          {mode === "3MF" ? scanButton : (
-            <button className="lab-icon-button" type="button" aria-label={quantAction} title={quantAction}
-              onClick={() => onQuantModeChange(nextQuantMode)}>
-              <QuantIcon size={15} {...iconStyle} />
-            </button>
-          )}
-        </div>
+        <span ref={summary} className="lab-summary hud" />
+        <button className="lab-quick" type="button" aria-label={quickLabel} title={quickLabel}
+          onClick={() => scan ? onF3mfChange({ engine: dom ? "sax" : "dom" }) : onQuantModeChange(shared ? "per-chunk" : "shared")}>
+          <QuickIcon size={15} {...iconStyle} />
+        </button>
         <button className="lab-expand" type="button" aria-expanded={expanded} aria-controls={controlsId} onClick={onExpand}>
           调参
           {expanded ? <ChevronDown size={13} {...iconStyle} /> : <ChevronUp size={13} {...iconStyle} />}
@@ -158,70 +197,77 @@ export function LabDock({
       </div>
 
       <div id={controlsId} className="lab-controls">
-        {mode === "3MF" ? (
-          <>
-            <div className="lab-row">
-              {scanButton}
-              <label className="lab-range">
-                <span className="hud" lang="en">SCAN</span>
-                <input ref={scanSlider} className="lab-slider" type="range" min={0} max={100} step={1}
-                  aria-label="流式进度" defaultValue={Math.round(f3mf.progress * 100)}
-                  onChange={(event) => onScanSeek(event.currentTarget.valueAsNumber / 100)} />
-                <span ref={scanPercent} className="lab-percent hud" aria-hidden="true" />
-              </label>
-              <div className="lab-scan-options">
-                <RadioGroup label="3MF 着色模式" options={shadingOptions} value={f3mf.shading}
-                  onChange={(shading) => onF3mfChange({ shading })} />
-                <button className="lab-toggle" type="button" aria-pressed={f3mf.explode}
-                  onClick={() => onF3mfChange({ explode: !f3mf.explode })}>拆解</button>
-              </div>
-            </div>
-            <div className="lab-telemetry">
-              {part === null ? (
-                <>
-                  <span key="stream" ref={scanParts} className="lab-truncate hud" lang="en" />
-                  <span className="lab-pick-hint">点击雕塑检查分件</span>
-                </>
-              ) : (
-                <>
-                  <span key="part" className="lab-truncate hud lab-part-path" lang="en">
-                    3D/Objects/part_{partNumber(part)}.model · W{partWorker(part)} · {formatTriangles(chunkTriangles[part])} TRIS
-                  </span>
-                  <button className="lab-clear" type="button" aria-label="取消选中分件" title="取消选中分件"
-                    onClick={() => {
-                      scanSlider.current?.focus({ preventScroll: true });
-                      onF3mfChange({ selectedPart: null });
-                    }}>
-                    <X size={13} {...iconStyle} />
-                  </button>
-                </>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="lab-row">
-              <label className="lab-range">
-                <span className="hud" lang="en">SPLIT</span>
-                <input className="lab-slider" type="range" min={0} max={100} step={1}
-                  aria-label="分块展开" aria-valuetext={splitPercent} value={Math.round(mqlt.split * 100)}
-                  style={{ "--pct": splitPercent } as CSSProperties}
-                  onChange={(event) => onMqltChange({ split: event.currentTarget.valueAsNumber / 100 })} />
-                <span className="lab-percent hud" aria-hidden="true">{splitPercent}</span>
-              </label>
+        <div className="lab-toolbar">
+          {scan ? (
+            <>
+              <RadioGroup label="3MF 解析引擎" options={engineOptions} value={f3mf.engine} signalValue="dom"
+                onChange={(engine) => onF3mfChange({ engine })} />
+              <button ref={replayButton} className="lab-action" type="button" aria-label={reduced ? "切换解析阶段" : "重跑 3MF 解析对比"}
+                onClick={onScanToggle}><ScanIcon size={13} {...iconStyle} />{reduced ? "阶段" : "重跑"}</button>
+              <button className="lab-toggle" type="button" aria-pressed={f3mf.shading === "vertex"}
+                onClick={() => onF3mfChange({ shading: f3mf.shading === "vertex" ? "alloy" : "vertex" })}>顶点色</button>
+            </>
+          ) : (
+            <>
+              <button className="lab-action" type="button" aria-label="重放 4-Worker 并行解码" onClick={onDecode}>
+                <Zap size={13} {...iconStyle} />并行解码
+              </button>
               <RadioGroup label="量化方式" options={quantOptions} value={mqlt.quantMode} signalValue={seam ? "per-chunk" : undefined}
                 onChange={onQuantModeChange} />
+              <button className="lab-toggle" type="button" aria-pressed={split}
+                onClick={() => onMqltChange({ split: split ? 0 : 0.42 })}>展开</button>
+            </>
+          )}
+        </div>
+
+        <div className="lab-meters hud">
+          {scan ? (
+            <div className="lab-readings">
+              <span>TIME <b ref={time} /></span>
+              <span>MEM <b ref={memory} /></span>
+              <span ref={frameRate} />
             </div>
-            <div className="lab-row lab-quant-row">
-              <span className="hud" lang="en">QUANT</span>
+          ) : (
+            <div className="lab-preset">
               <RadioGroup label="量化位数" options={bitOptions} value={mqlt.bits} onChange={(bits) => onMqltChange({ bits })} />
+              <span>{mqltBenchRawMb}→{preset.sizeMb}MB <b data-tone="success">{saving}</b></span>
             </div>
-            <div className="lab-telemetry hud" lang="en">
-              <span className="lab-truncate">CHUNK {partNumber(chunk)} · {formatTriangles(chunkTriangles[chunk])} TRIS · {mqlt.bits}-BIT</span>
-              <span className="lab-status" data-tone={quantTone}>{quantStatus}</span>
-            </div>
-          </>
-        )}
+          )}
+          <div className="lab-meter-row">
+            <span className="lab-track" aria-hidden="true">
+              {scan ? <span key="memory" ref={memoryBar} /> :
+                <span key="size" style={{ width: preset.sizeMb / mqltBenchRawMb * 100 + "%" }} />}
+            </span>
+            <span ref={workers} className="lab-workers" role="img">
+              {[1, 2, 3, 4].map((lane) => <span key={lane}>W{lane}</span>)}
+            </span>
+            {!scan && <span ref={decodeTime} className="lab-decode-time" />}
+          </div>
+        </div>
+
+        <div className="lab-inspect hud">
+          {scan ? part === null ? (
+            <>
+              <span>BENCH {f3mfBench.trisLabel} TRIS · {f3mfBench.rawMb}MB</span>
+              <span className="lab-pick-hint">点击雕塑检视分件</span>
+            </>
+          ) : (
+            <>
+              <span>part_{partNumber(part)}.model · W{partWorker(part)} · {formatTriangles(chunkTriangles[part])} TRIS</span>
+              <button className="lab-clear" type="button" aria-label="取消选中分件" onClick={() => {
+                replayButton.current?.focus({ preventScroll: true });
+                onF3mfChange({ selectedPart: null });
+              }}><X size={13} {...iconStyle} /></button>
+            </>
+          ) : (
+            <>
+              <span>CH {partNumber(chunk)} · {formatTriangles(chunkTriangles[chunk])} TRIS · {chunkKb} KB</span>
+              <span className="lab-status" data-tone={shared ? "success" : seam ? "signal" : "idle"}>
+                {shared ? "WATERTIGHT · 0 缝隙" : seam ? "SEAM CRACK" : "PER-CHUNK"}
+              </span>
+            </>
+          )}
+        </div>
       </div>
     </section>
   );

@@ -60,7 +60,7 @@ export const projects: readonly Project[] = [
     language: "TypeScript",
     scene: {
       mode: "3MF",
-      calloutLabel: "SAX STREAM · LAYER CUT",
+      calloutLabel: "SAX + 4 WORKERS · LOW MEM",
       camera: { radius: 5.4, elevation: 3, yaw: -16, fov: 28 },
     },
     stages: [
@@ -90,7 +90,7 @@ export const projects: readonly Project[] = [
     language: "TypeScript",
     scene: {
       mode: "MQLT",
-      calloutLabel: "CHUNK 04 · SHARED QUANTIZATION",
+      calloutLabel: "MQLT COMPRESS · WATERTIGHT",
       camera: { radius: 6.6, elevation: 14, yaw: -48, fov: 44 },
     },
     stages: [

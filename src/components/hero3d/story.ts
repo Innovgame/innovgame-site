@@ -26,14 +26,16 @@ export type StoryJump = { from: ChapterIndex; to: ChapterIndex; mix: number };
 
 export const modes = ["AUTO", "3MF", "MQLT", "WIRE"] as const;
 export type DisplayMode = typeof modes[number];
-export type QuantBits = 4 | 5 | 6 | 8 | 10;
+export type QuantBits = 4 | 6 | 8 | 10;
 export type QuantMode = "shared" | "per-chunk";
+export type F3mfEngine = "sax" | "dom";
+export type F3mfReducedStage = "mid" | "done";
 
 export type F3mfDemoState = {
-  progress: number;
-  playing: boolean;
+  engine: F3mfEngine;
   shading: "alloy" | "vertex";
-  explode: boolean;
+  runId: number;
+  reducedStage: F3mfReducedStage;
   selectedPart: number | null;
 };
 
@@ -41,15 +43,32 @@ export type MqltDemoState = {
   split: number;
   bits: QuantBits;
   quantMode: QuantMode;
+  decodeRunId: number;
   selectedChunk: number;
 };
 
 export function defaultF3mfDemo(reduced: boolean): F3mfDemoState {
-  return { progress: 0.62, playing: !reduced, shading: "alloy", explode: false, selectedPart: null };
+  return { engine: "sax", shading: "alloy", runId: 1, reducedStage: reduced ? "mid" : "done", selectedPart: null };
 }
 
 export const defaultMqltDemo: Readonly<MqltDemoState> = {
-  split: 0.38, bits: 5, quantMode: "shared", selectedChunk: 3,
+  split: 0, bits: 6, quantMode: "shared", decodeRunId: 1, selectedChunk: 3,
+};
+
+export const f3mfBench = {
+  rawMb: 148,
+  trisLabel: "1.2M",
+  maxMemoryMb: 480,
+  sax: { durationMs: 1600, benchSec: 0.38, peakMb: 72 },
+  dom: { durationMs: 3600, benchSec: 1.84, peakMb: 418 },
+} as const;
+
+export const mqltBenchRawMb = 68.4;
+export const mqltPresets: Record<QuantBits, { sizeMb: number; savedPct: number; ratio: number; decodeMs: number }> = {
+  4:  { sizeMb: 2.6,  savedPct: 96.2, ratio: 26.3, decodeMs: 118 },
+  6:  { sizeMb: 4.2,  savedPct: 93.9, ratio: 16.3, decodeMs: 142 },
+  8:  { sizeMb: 6.8,  savedPct: 90.1, ratio: 10.1, decodeMs: 168 },
+  10: { sizeMb: 10.9, savedPct: 84.1, ratio: 6.3,  decodeMs: 204 },
 };
 
 export type SceneInput = {
@@ -60,9 +79,19 @@ export type SceneInput = {
 };
 
 export type StageTelemetry = {
+  f3mfEngine: F3mfEngine;
   f3mfProgress: number;
   f3mfPercent: number;
   f3mfParsedParts: number;
+  f3mfElapsedSec: number;
+  f3mfMemoryMb: number;
+  f3mfFps: number;
+  f3mfBlocked: boolean;
+  f3mfWorkers: readonly [boolean, boolean, boolean, boolean];
+  mqltDecoding: boolean;
+  mqltDecodedCount: number;
+  mqltElapsedMs: number;
+  mqltWorkers: readonly [boolean, boolean, boolean, boolean];
 };
 
 export type StageStats = {
