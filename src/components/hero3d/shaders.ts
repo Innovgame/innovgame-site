@@ -11,10 +11,6 @@ export function createShaderUniforms() {
     uScanY: { value: 0 },
     uQuilt: { value: 0 },
     uWire: { value: 0 },
-    uWipe: { value: 1 },
-    uRoomFrom: { value: new THREE.Vector3() },
-    uRoomTo: { value: new THREE.Vector3() },
-    uViewport: { value: new THREE.Vector2(1, 1) },
     uPixelRatio: { value: 1 },
     uSignal: { value: signal },
     uEmber: { value: ember },
@@ -30,21 +26,6 @@ const output = `
 
 const luminance = "vec3(0.2126, 0.7152, 0.0722)";
 
-const sweep = `
-  uniform float uWipe;
-
-  float sweepDistance(vec2 screen, float phase) {
-    return screen.y + 0.30 * (screen.x - 0.5) - mix(-0.28, 1.29, phase);
-  }
-
-  vec2 sweepLight(float distanceToWipe) {
-    float gap = abs(distanceToWipe);
-    float edge = 1.0 - smoothstep(0.001, 0.0022 + fwidth(distanceToWipe), gap);
-    float glow = exp(-gap * 59.0);
-    return vec2(edge, glow);
-  }
-`;
-
 export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
   const material = new THREE.MeshPhysicalMaterial({
     color: "#1C1F26",
@@ -57,8 +38,8 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
 
   material.customProgramCacheKey = () => "sculpture-alloy";
   material.onBeforeCompile = (shader) => {
-    const { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber, uWipe, uViewport } = uniforms;
-    Object.assign(shader.uniforms, { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber, uWipe, uViewport });
+    const { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber } = uniforms;
+    Object.assign(shader.uniforms, { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber });
     shader.uniforms.uSignalChunk = { value: Number(signalChunk) };
     shader.vertexShader = `
       attribute vec3 barycentric;
@@ -73,10 +54,8 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
     shader.fragmentShader = `
       uniform float uLight, uScan, uScanY, uQuilt, uWire, uSignalChunk;
       uniform vec3 uSignal, uEmber;
-      uniform vec2 uViewport;
       varying vec3 vBarycentric, vSculptWorld;
       varying vec2 vMachining;
-      ${sweep}
 
       float cut(float distanceToCut, float width) {
         return 1.0 - smoothstep(width, width + max(fwidth(distanceToCut), 0.001), abs(distanceToCut));
@@ -115,10 +94,6 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
         outgoingLight += uSignal * sectionHalo * 0.31 + mix(uEmber * 4.4, uSignal * 2.2, uLight) * sectionEdge;
         outgoingLight += uQuilt * (1.0 - uWire) * triangleLine * vec3(0.041, 0.070, 0.092);
         outgoingLight += uSignalChunk * uQuilt * uSignal * (0.33 + 0.16 * triangleLine);
-        vec2 screen = gl_FragCoord.xy / uViewport;
-        vec2 wipe = sweepLight(sweepDistance(screen, uWipe));
-        vec2 parkedWipe = sweepLight(sweepDistance(screen, 1.0));
-        outgoingLight += mix(uEmber * (parkedWipe.x * 2.3 + parkedWipe.y * 0.28), uSignal * (wipe.x * 1.4 + wipe.y * 0.16), uLight);
         #include <opaque_fragment>
       `.replace("HDR_LUMINANCE", luminance));
   };
@@ -288,17 +263,12 @@ export function createBackdrop(uniforms: StageUniforms) {
     `,
     fragmentShader: `
       uniform vec2 uHotspot;
-      uniform float uLight, uAspect;
-      uniform vec3 uSignal, uEmber, uRoomFrom, uRoomTo;
+      uniform float uLight, uAspect, uScan, uQuilt, uWire;
       varying vec2 vScreen;
-      ${sweep}
       void main() {
         vec2 p = (vScreen - uHotspot) * vec2(uAspect, 1.0);
         float halo = exp(-dot(p * vec2(1.04, 1.42), p) * 5.5);
-        float wipeDistance = sweepDistance(vScreen, uWipe);
-        vec2 wipe = sweepLight(wipeDistance);
-        vec2 parkedWipe = sweepLight(sweepDistance(vScreen, 1.0));
-        vec3 room = mix(uRoomFrom, uRoomTo, 1.0 - smoothstep(-0.105, 0.012, wipeDistance));
+        vec3 room = vec3(uScan, uQuilt, uWire);
         float horizon = exp(-abs(vScreen.y - mix(0.32, 0.43, room.z)) * 9.0);
         // The weighted screen corners are at radius .65, where the light vignette reaches full strength.
         float falloff = smoothstep(0.28, mix(0.79, 0.65, uLight), length((vScreen - 0.5) * vec2(1.0, 0.82)));
@@ -318,8 +288,6 @@ export function createBackdrop(uniforms: StageUniforms) {
         lightRoom *= 1.0 - falloff * 0.34;
         float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
         vec3 light = mix(darkRoom, lightRoom, uLight) + grain * mix(0.006, 0.012, uLight);
-        light += uEmber * (parkedWipe.x * 0.66 + parkedWipe.y * 0.21) * (1.0 - uLight);
-        light = mix(light, uSignal * 0.85, uLight * (wipe.x * 0.9 + wipe.y * 0.18));
         gl_FragColor = vec4(light, 1.0);
         ${output}
       }

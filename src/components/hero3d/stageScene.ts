@@ -170,7 +170,6 @@ export function mountStage(
     let focused = 0;
     let modeTransition: { start: number; scan: number; quilt: number; wire: number } | undefined;
     let theme = Number(document.documentElement.dataset.theme === "light");
-    const room = new THREE.Vector3();
     const callout = attachCallout(pin, pickables, sculpture.signalSurface);
     const hitTest = new THREE.Raycaster();
     const pixel = new THREE.Vector2();
@@ -193,7 +192,6 @@ export function mountStage(
 
       webgl.setPixelRatio(pixelRatio);
       webgl.setSize(width, height, false);
-      webgl.getDrawingBufferSize(uniforms.uViewport.value);
       composer?.setSize(width, height);
       composer?.setPixelRatio(pixelRatio);
       story.invalidate();
@@ -219,8 +217,6 @@ export function mountStage(
 
         theme = step(theme, Number(document.documentElement.dataset.theme === "light"), 8.5);
         uniforms.uLight.value = theme;
-        // The light sweep follows the same scroll-sampled transition as the camera.
-        uniforms.uWipe.value = frame.transition?.mix ?? 1;
         fog.color.copy(darkFog).lerp(lightFog, theme);
         fog.density = THREE.MathUtils.lerp(.018, .016, theme);
         if (bloom) {
@@ -242,9 +238,6 @@ export function mountStage(
           uniforms.uWire.value = look.wire;
           modeTransition = undefined;
         }
-        room.set(uniforms.uScan.value, uniforms.uQuilt.value, uniforms.uWire.value);
-        uniforms.uRoomFrom.value.copy(room);
-        uniforms.uRoomTo.value.copy(room);
         if (!still) time += dt;
         uniforms.uTime.value = time;
         uniforms.uScanY.value = still ? 0.12 : -2.28 + 4.56 * (0.5 - 0.5 * Math.cos(time * 1.17 + 0.88));
