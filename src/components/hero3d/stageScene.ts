@@ -71,7 +71,7 @@ export function mountStage(
   host: HTMLElement, pin: HTMLElement, story: Pick<StoryController, "invalidate">, callbacks: Callbacks,
 ): StageController | undefined {
   const canvas = document.createElement("canvas");
-  const options: WebGLContextAttributes = { alpha: false, antialias: false, powerPreference: "high-performance" };
+  const options: WebGLContextAttributes = { alpha: true, premultipliedAlpha: false, antialias: false, powerPreference: "high-performance" };
   const context = canvas.getContext("webgl2", options);
   if (!context) {
     callbacks.unavailable();
@@ -248,6 +248,10 @@ export function mountStage(
         const push = reduced ? 1 : THREE.MathUtils.lerp(1, .94, frame.hold);
         const framing = placeCamera(camera, look.pose, width, height, sculptureBox, orbit, frame.opening, push);
         backdrop.material.uniforms.uHotspot.value.set(framing.x, framing.y);
+        // The opening uses one CSS light field. Chapters and active modes blend in the shader.
+        const backdropOpacity = unit(Math.max(frame.coordinate, uniforms.uScan.value, uniforms.uQuilt.value, uniforms.uWire.value));
+        backdrop.material.uniforms.uOpacity.value = backdropOpacity;
+        backdrop.visible = backdropOpacity > 0;
         key.position.set(4.8 + orbit.x * 1.8, 4.8 - orbit.y * 1.3, 4.2);
         key.color.copy(darkKey).lerp(lightKey, theme);
         key.intensity = THREE.MathUtils.lerp(3.1, 3.6, theme);

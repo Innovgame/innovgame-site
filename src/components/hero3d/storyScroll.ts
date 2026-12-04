@@ -36,10 +36,9 @@ export function attachStory(root: HTMLElement, initialChapter: number, readout: 
   const previousScrollRestoration = history.scrollRestoration;
   history.scrollRestoration = "manual";
   let dialogOpen = false;
-  let introEligible = !reduced && initialChapter <= 0 && scroll < 10;
-  const opening = { value: introEligible ? 0 : 1 };
-  let introTimeline: gsap.core.Timeline | undefined;
-  let introTimer: number | undefined;
+  const opening = { value: 1 };
+  let heroIntro: gsap.core.Tween | undefined;
+  let stageReveal: gsap.core.Timeline | undefined;
   let revealContext: gsap.Context | undefined;
   let triangles: number | undefined;
 
@@ -73,18 +72,27 @@ export function attachStory(root: HTMLElement, initialChapter: number, readout: 
     }, 150);
   }
 
-  if (introEligible) {
-    root.setAttribute("data-intro-pending", "");
-    introTimer = window.setTimeout(finishIntro, 1000);
+  if (!reduced && initialChapter <= 0 && scroll < 10) {
+    heroIntro = gsap.fromTo(root.querySelectorAll(".hero-intro-item"), { opacity: 0, y: 10 }, {
+      opacity: 1, y: 0, duration: .52, stagger: .065, ease: "power3.out",
+      clearProps: "opacity,transform",
+      onComplete: () => { heroIntro = undefined; },
+    });
   }
 
-  function finishIntro() {
-    introEligible = false;
-    window.clearTimeout(introTimer);
-    root.removeAttribute("data-intro-pending");
-    introTimeline?.kill();
-    introTimeline = undefined;
-    gsap.set(root.querySelectorAll(".hero-intro-item"), { clearProps: "opacity,transform" });
+  function finishHeroIntro() {
+    heroIntro?.revert();
+    heroIntro = undefined;
+  }
+
+  function canRevealStage() {
+    return !reduced && scroll < layout.vh * .6 && !dialogOpen && !jump
+      && (initialChapter <= 0 || window.location.hash !== initialHash);
+  }
+
+  function finishStageReveal() {
+    stageReveal?.kill();
+    stageReveal = undefined;
     opening.value = 1;
     if (triangles !== undefined) readout.textContent = formatCount.format(triangles);
     invalidate();
@@ -96,7 +104,8 @@ export function attachStory(root: HTMLElement, initialChapter: number, readout: 
     lenis?.destroy();
     lenis = undefined;
     if (reduced) {
-      finishIntro();
+      finishHeroIntro();
+      finishStageReveal();
       return;
     }
     lenis = new Lenis({
@@ -137,7 +146,7 @@ export function attachStory(root: HTMLElement, initialChapter: number, readout: 
     if (reduced && !dirty && nextScroll === scroll) return;
     dirty = false;
     scroll = nextScroll;
-    if (scroll >= 10 && introEligible) finishIntro();
+    if (scroll >= 10 && heroIntro) finishHeroIntro();
     let next = layout.sample(scroll, reduced, resizeTimer !== undefined ? position.chapter : undefined);
 
     if (jump) {
@@ -156,7 +165,8 @@ export function attachStory(root: HTMLElement, initialChapter: number, readout: 
     hint.toggleAttribute("data-visible", scroll <= 8);
     const frame: StoryFrame = {
       ...position, now: performance.now(), dt, progress: unit(scroll / layout.range), delta, scroll, vh: layout.vh,
-      reduced, mobile: layout.mobile, opening: opening.value, drawerBox: layout.drawerBox,
+      reduced, mobile: layout.mobile, drawerBox: layout.drawerBox,
+      opening: triangles === undefined && canRevealStage() ? 0 : opening.value,
     };
     for (const listener of listeners) listener(frame);
   }
@@ -167,7 +177,8 @@ export function attachStory(root: HTMLElement, initialChapter: number, readout: 
     const from = position;
     const span = Math.abs(index - from.chapter);
     const start = lenis?.scroll ?? window.scrollY;
-    finishIntro();
+    finishHeroIntro();
+    if (stageReveal) finishStageReveal();
     recovery = undefined;
     jump = !reduced && !immediate && span >= 2 && Math.abs(destination - start) > 1
       ? { start, destination, from, to: layout.sample(destination, false) }
@@ -298,28 +309,23 @@ export function attachStory(root: HTMLElement, initialChapter: number, readout: 
       invalidate();
       return () => { listeners.delete(listener); };
     },
-    beginIntro(total: number) {
+    beginStageReveal(total: number) {
       triangles = total;
-      if (!introEligible || reduced || scroll >= 10) {
-        finishIntro();
+      if (!canRevealStage()) {
+        finishStageReveal();
         return;
       }
-      window.clearTimeout(introTimer);
-      root.removeAttribute("data-intro-pending");
+      opening.value = 0;
       const count = { value: 0 };
       readout.textContent = "0";
-      introTimeline = gsap.timeline({ onComplete: finishIntro });
-      introTimeline.to(opening, { value: 1, duration: .9, ease: "power3.out" }, 0);
-      introTimeline.fromTo(root.querySelectorAll(".hero-intro-item"), { opacity: 0, y: 10 }, {
-        opacity: 1, y: 0, duration: .46, stagger: .065, ease: "power3.out",
-        clearProps: "opacity,transform",
-      }, .11);
-      introTimeline.to(count, {
-        value: total, duration: .66, ease: "power3.out",
+      stageReveal = gsap.timeline({ onComplete: finishStageReveal });
+      stageReveal.to(opening, { value: 1, duration: .85, ease: "power3.out" }, 0);
+      stageReveal.to(count, {
+        value: total, duration: .68, ease: "power3.out",
         onUpdate: () => { readout.textContent = formatCount.format(Math.round(count.value)); },
-      }, .21);
+      }, 0);
     },
-    finishIntro,
+    finishStageReveal,
     dispose() {
       disposed = true;
       history.scrollRestoration = previousScrollRestoration;
@@ -331,7 +337,8 @@ export function attachStory(root: HTMLElement, initialChapter: number, readout: 
       ScrollTrigger.removeEventListener("refresh", onRefresh);
       revealContext?.revert();
       lenis?.destroy();
-      finishIntro();
+      finishHeroIntro();
+      finishStageReveal();
       layout.dispose();
       listeners.clear();
     },

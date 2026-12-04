@@ -70,10 +70,10 @@ export function Overview({ triangles, stats, onOpen }: OverviewProps) {
           <div data-slot="hero" aria-hidden="true" />
           <EngineeringStamp />
           <div className="hero-hud" data-story-copy>
-            <div className="hero-copy hero-intro-item">
-              <h1 id="site-title" className="hero-title" data-fade-unit><span>{site.owner}</span><span>{site.subtitle}</span></h1>
-              <p className="hero-intro lead" data-fade-unit>{site.bio}</p>
-              <div className="hero-actions action-row" data-fade-unit>
+            <div className="hero-copy">
+              <h1 id="site-title" className="hero-title hero-intro-item" data-fade-unit><span>{site.owner}</span><span>{site.subtitle}</span></h1>
+              <p className="hero-intro lead hero-intro-item" data-fade-unit>{site.bio}</p>
+              <div className="hero-actions action-row hero-intro-item" data-fade-unit>
                 {projects.length > 0 && <a className="pill flip-pill" href="#projects">
                   <PillDisc><ArrowDown size={16} strokeWidth={1.5} absoluteStrokeWidth /></PillDisc>
                   看开源作品
@@ -81,13 +81,16 @@ export function Overview({ triangles, stats, onOpen }: OverviewProps) {
                 <ExternalButton href={site.githubUrl} mark>GitHub</ExternalButton>
               </div>
             </div>
-            <div className="hero-metrics hero-intro-item" data-fade-unit>
+            <div className="hero-metrics" data-fade-unit>
               <p className="hero-triangles" lang="en" aria-label="模型三角面数">
                 <strong ref={triangles}>—</strong><span className="hud">TRIS</span>
               </p>
               <p className="viewport-data hud" lang="en">
-                VERTS {stats?.vertices.toLocaleString("en-US") ?? "—"}<Sep />CHUNKS {stats?.chunks ?? "—"}
-                <span className="engine-readout"><Sep />WEBGL2 · THREE r{stats?.revision ?? "187"}</span>
+                <span className="viewport-loading">LOADING WEBGL2 GEOMETRY</span>
+                <span className="viewport-stats">
+                  VERTS {stats?.vertices.toLocaleString("en-US") ?? "—"}<Sep />CHUNKS {stats?.chunks ?? "—"}
+                  <span className="engine-readout"><Sep />WEBGL2 · THREE r{stats?.revision ?? "187"}</span>
+                </span>
               </p>
               <p className="scroll-hint hud-zh">向下滚动，雕塑随镜展开 <ArrowDown size={14} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" /></p>
             </div>

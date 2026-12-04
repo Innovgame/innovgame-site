@@ -2,9 +2,14 @@ import { RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import type { StageController } from "./stageScene";
+import type { StageBox } from "./stageLayout";
 import { chapters, closingChapterIndex, modeLabels, modes } from "./story";
 import type { DisplayMode, SceneInput, StageStats } from "./story";
 import type { StoryController } from "./storyScroll";
+
+// Start fetching both stage chunks while the application mounts.
+const stageModulePromise = typeof window === "undefined" ? undefined : import("./stageScene");
+void stageModulePromise?.catch(() => {});
 
 const dialTicks = Array.from({ length: 17 }, (_, index) => {
   const angle = Math.PI * index / 16;
@@ -15,6 +20,26 @@ const dialTicks = Array.from({ length: 17 }, (_, index) => {
     x2: 20 - outer * Math.cos(angle), y2: 20 - outer * Math.sin(angle),
   };
 });
+
+function positionBackdrop(element: HTMLElement, { left, right, top, bottom }: StageBox) {
+  element.style.setProperty("--fallback-x", ((left + right) / 2).toFixed(2) + "px");
+  element.style.setProperty("--fallback-y", ((top + bottom) / 2).toFixed(2) + "px");
+  element.style.setProperty("--fallback-size", Math.max(0, Math.min(right - left, bottom - top)).toFixed(2) + "px");
+}
+
+function StageReticle() {
+  return (
+    <div className="stage-reticle">
+      <svg viewBox="0 0 200 200" fill="none">
+        <circle className="stage-reticle-outer" cx="100" cy="100" r="98" stroke="currentColor" strokeOpacity=".22" strokeDasharray="2 5" vectorEffect="non-scaling-stroke" />
+        <circle cx="100" cy="100" r="73" stroke="currentColor" strokeOpacity=".14" vectorEffect="non-scaling-stroke" />
+        <circle className="stage-reticle-scan" cx="100" cy="100" r="73" stroke="var(--signal)" strokeWidth="2" strokeLinecap="round" pathLength="60" strokeDasharray="10 50" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <span className="stage-reticle-core" />
+      <span className="stage-reticle-label hud" lang="en">INITIALIZING 3D STAGE</span>
+    </div>
+  );
+}
 
 function StaticSculpture() {
   return (
@@ -67,12 +92,17 @@ export function Hero3DStage({ project, story, onStats }: {
   const chapterRef = useRef(0);
   const stage = useRef<StageController | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
-  const fallback = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
   const callout = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLElement>(null);
   const bearing = useRef<HTMLSpanElement>(null);
   const progress = useRef<HTMLDivElement>(null);
   const selected = modes.indexOf(mode);
+
+  useLayoutEffect(() => {
+    const slot = document.querySelector<HTMLElement>('[data-slot="hero"]');
+    if (slot && backdrop.current) positionBackdrop(backdrop.current, slot.getBoundingClientRect());
+  }, []);
 
   useLayoutEffect(() => {
     Object.assign(input.current, { mode, project });
@@ -83,13 +113,13 @@ export function Hero3DStage({ project, story, onStats }: {
     const host = canvas.current;
     const pin = callout.current;
     const timeline = story.current;
-    const stillImage = fallback.current;
-    if (!host || !pin || !timeline || !stillImage) return;
+    const stageBackdrop = backdrop.current;
+    if (!host || !pin || !timeline || !stageBackdrop || !stageModulePromise) return;
     let active = true;
-    let webglReady = false;
     let controller: StageController | undefined;
 
     let railProgress = NaN;
+    let lastBox: StageBox | undefined;
     const unsubscribe = timeline.subscribe((frame) => {
       if (railProgress !== frame.progress) {
         railProgress = frame.progress;
@@ -100,34 +130,30 @@ export function Hero3DStage({ project, story, onStats }: {
         chapterRef.current = frame.chapter;
         setChapter(frame.chapter);
       }
-      controller?.draw(frame, input.current);
-      if (!webglReady) {
-        const sculpture = frame.drawerBox ?? frame.box;
-        const px = (value: number) => value.toFixed(2) + "px";
-        stillImage.style.setProperty("--fallback-x", px((sculpture.left + sculpture.right) / 2));
-        stillImage.style.setProperty("--fallback-y", px((sculpture.top + sculpture.bottom) / 2));
-        stillImage.style.setProperty("--fallback-size", px(Math.max(0, Math.min(sculpture.right - sculpture.left, sculpture.bottom - sculpture.top))));
+      const box = frame.drawerBox ?? frame.box;
+      if (box !== lastBox) {
+        lastBox = box;
+        positionBackdrop(stageBackdrop, box);
       }
+      controller?.draw(frame, input.current);
     });
 
     function unavailable() {
       if (!active) return;
-      webglReady = false;
       controller = undefined;
       stage.current = null;
-      timeline?.finishIntro();
+      timeline?.finishStageReveal();
       setStatus("unavailable");
       onStats(null);
     }
 
-    void import("./stageScene").then(({ mountStage }) => {
+    void stageModulePromise.then(({ mountStage }) => {
       if (!active) return;
       controller = mountStage(host, pin, timeline, {
         ready(stats) {
           if (!active) return;
-          webglReady = true;
+          timeline.beginStageReveal(stats.triangles);
           onStats(stats);
-          timeline.beginIntro(stats.triangles);
           setStatus("ready");
         },
         readout(azimuth, elevation) {
@@ -168,8 +194,8 @@ export function Hero3DStage({ project, story, onStats }: {
   return (
     <>
       <div className="full-stage" data-status={status} data-chapter={chapter} aria-hidden="true">
-        <div ref={fallback} className="stage-fallback">
-          <StaticSculpture />
+        <div ref={backdrop} className="stage-backdrop">
+          {status === "unavailable" ? <StaticSculpture /> : <StageReticle />}
         </div>
         <div ref={canvas} className="stage-canvas" />
       </div>
@@ -202,7 +228,7 @@ export function Hero3DStage({ project, story, onStats }: {
       </nav>
 
       {status !== "unavailable" && (
-        <div className="camera-dock" data-index={selected} data-hidden={chapter === closingChapterIndex || project !== null ? "" : undefined}>
+        <div className="camera-dock" data-index={selected} data-hidden={status !== "ready" || chapter === closingChapterIndex || project !== null ? "" : undefined}>
           <svg className="camera-dial" viewBox="0 0 40 25" aria-hidden="true">
             {dialTicks.map((line, index) => <line {...line} key={index} />)}
             <path className="camera-needle" d="M20 20V2" /><circle cx="20" cy="20" r="2" />

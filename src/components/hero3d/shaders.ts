@@ -251,6 +251,7 @@ export function createBackdrop(uniforms: StageUniforms) {
       ...uniforms,
       uAspect: { value: 1 },
       uHotspot: { value: new THREE.Vector2(0.67, 0.51) },
+      uOpacity: { value: 0 },
     },
     depthTest: false,
     depthWrite: false,
@@ -263,7 +264,7 @@ export function createBackdrop(uniforms: StageUniforms) {
     `,
     fragmentShader: `
       uniform vec2 uHotspot;
-      uniform float uLight, uAspect, uScan, uQuilt, uWire;
+      uniform float uLight, uAspect, uScan, uQuilt, uWire, uOpacity;
       varying vec2 vScreen;
       void main() {
         vec2 p = (vScreen - uHotspot) * vec2(uAspect, 1.0);
@@ -288,7 +289,7 @@ export function createBackdrop(uniforms: StageUniforms) {
         lightRoom *= 1.0 - falloff * 0.34;
         float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
         vec3 light = mix(darkRoom, lightRoom, uLight) + grain * mix(0.006, 0.012, uLight);
-        gl_FragColor = vec4(light, 1.0);
+        gl_FragColor = vec4(light, uOpacity);
         ${output}
       }
     `,
