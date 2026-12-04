@@ -1,7 +1,7 @@
 import { Moon, Sun } from "lucide-react";
 import { useState } from "react";
 
-const themeColors = { light: "#DADEE3", dark: "#0B0C0E" };
+const themeColors = { light: "#E6E9EE", dark: "#0B0C0E" };
 
 export function ThemeToggle() {
   const [theme, setTheme] = useState<"light" | "dark">(() =>

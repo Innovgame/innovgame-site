@@ -14,15 +14,15 @@ function Pipeline({ stages }: { stages: readonly PipelineStage[] }) {
   return (
     <ol className="pipeline" aria-label="处理管线" data-pipeline data-fade-unit>
       {stages.map((stage, index) => (
-        <li key={stage.label}>
+        <li key={stage.label} data-tone={stage.tone}>
           <span aria-hidden="true" className="pipeline-index hud" lang="en">{String(index + 1).padStart(2, "0")}</span>
-          <span aria-hidden="true" className="pipeline-segment" data-tone={stage.tone} />
+          <span aria-hidden="true" className="pipeline-segment" />
           {stage.shortLabel ? (
             <>
               <span className="sr-only">{stage.label}</span>
-              <span aria-hidden="true">{stage.shortLabel}</span>
+              <span className="pipeline-label" aria-hidden="true">{stage.shortLabel}</span>
             </>
-          ) : <span>{stage.label}</span>}
+          ) : <span className="pipeline-label">{stage.label}</span>}
         </li>
       ))}
     </ol>

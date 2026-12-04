@@ -5,7 +5,9 @@ import type { StageBox } from "./stageLayout";
 const knee = 28 / Math.sqrt(2);
 const gap = 7;
 
-export function attachCallout(pin: HTMLElement, occluders: THREE.Mesh[], signalSurface: THREE.Mesh) {
+export function attachCallout(
+  pin: HTMLElement, occluders: THREE.Mesh[], signalSurface: THREE.Mesh, signal: AbortSignal, invalidate: () => void,
+) {
   const anchor = pin.querySelector<HTMLElement>(".callout-anchor")!;
   const label = pin.querySelector<HTMLElement>(".callout-label")!;
   const line = pin.querySelector<SVGPathElement>(".callout-line path")!;
@@ -15,14 +17,18 @@ export function attachCallout(pin: HTMLElement, occluders: THREE.Mesh[], signalS
   let currentLabel: string | undefined;
   let face = 1;
   let frame = 0;
-  let labelWidth = 0;
-  let compactWidth = 0;
+  let labelWidth: number | undefined;
+  let compactWidth: number | undefined;
+
+  document.fonts.addEventListener("loadingdone", () => {
+    labelWidth = compactWidth = undefined;
+    invalidate();
+  }, { signal });
 
   return {
     hide() {
-      if (currentLabel === undefined) return;
       pin.removeAttribute("data-visible");
-      currentLabel = undefined;
+      frame = 0;
     },
     place(
       mode: ProjectSceneMode, text: string, point: THREE.Vector3, camera: THREE.Camera, slot: StageBox,
@@ -31,9 +37,7 @@ export function attachCallout(pin: HTMLElement, occluders: THREE.Mesh[], signalS
       if (currentLabel !== text) {
         currentLabel = text;
         label.textContent = text;
-        // Monospace labels have a predictable advance at both label sizes.
-        compactWidth = text.length * 10.5 * .62;
-        labelWidth = text.length * 11.5 * .62;
+        labelWidth = compactWidth = undefined;
         frame = 0;
       }
 
@@ -54,6 +58,10 @@ export function attachCallout(pin: HTMLElement, occluders: THREE.Mesh[], signalS
       }
 
       const roomLeft = x - slot.left, roomRight = slot.right - x;
+      if (labelWidth === undefined) {
+        pin.removeAttribute("data-compact");
+        labelWidth = label.offsetWidth;
+      }
       const needed = knee + 56 + labelWidth + gap;
       const centerOffset = x - (slot.left + slot.right) / 2;
       if (face > 0 && centerOffset < -12 && roomLeft >= needed) face = -1;
@@ -64,6 +72,7 @@ export function attachCallout(pin: HTMLElement, occluders: THREE.Mesh[], signalS
       anchor.style.transform = `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0)`;
 
       if (compact) {
+        compactWidth ??= label.offsetWidth;
         const center = (slot.left + slot.right - compactWidth) / 2;
         label.style.transform = `translate3d(${center.toFixed(2)}px,${(slot.bottom - 12).toFixed(2)}px,0)`;
         return;

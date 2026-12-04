@@ -3,12 +3,12 @@ import type { PipelineStage, Project } from "../../data/site";
 
 type Box = { x: number; y: number; width: number; height: number };
 type Node = Box & { label: string; caption?: string; tone?: "worker" | "signal" | "optional" };
+type Arrow = { path: string; tone?: "optional" };
 type Layout = {
   nodes: Node[];
-  arrows: string[];
+  arrows: Arrow[];
   lane?: Box;
   viewBox?: string;
-  compact?: boolean;
 };
 
 const diagrams = new Map<string, { label: string; landscape: Layout; portrait: Layout }>(Object.entries({
@@ -21,8 +21,8 @@ const diagrams = new Map<string, { label: string; landscape: Layout; portrait: L
         { x: 286, y: 74, width: 128, height: 72, label: "Web Worker", caption: "并行解析", tone: "worker" },
         { x: 447, y: 74, width: 97, height: 72, label: "Three.js", caption: "构建器" },
       ],
-      arrows: ["M118 110H151", "M253 110H286", "M414 110H447"],
-      lane: { x: 276, y: 58, width: 148, height: 104 },
+      arrows: [{ path: "M118 110H151" }, { path: "M253 110H286" }, { path: "M414 110H447" }],
+      lane: { x: 276, y: 46, width: 148, height: 116 },
     },
     portrait: {
       nodes: [
@@ -31,8 +31,8 @@ const diagrams = new Map<string, { label: string; landscape: Layout; portrait: L
         { x: 63, y: 226, width: 154, height: 72, label: "Web Worker", caption: "并行解析", tone: "worker" },
         { x: 63, y: 330, width: 154, height: 72, label: "Three.js", caption: "构建器" },
       ],
-      arrows: ["M140 90V122", "M140 194V226", "M140 298V330"],
-      lane: { x: 47, y: 215, width: 186, height: 94 },
+      arrows: [{ path: "M140 90V122" }, { path: "M140 194V226" }, { path: "M140 298V330" }],
+      lane: { x: 47, y: 198, width: 186, height: 111 },
     },
   },
   mqlt: {
@@ -46,11 +46,11 @@ const diagrams = new Map<string, { label: string; landscape: Layout; portrait: L
         { x: 348, y: 134, width: 124, height: 62, label: "Draco Worker", caption: "可选", tone: "optional" },
       ],
       arrows: [
-        "M112 83H139",
-        "M235 83H262",
-        "M380 83H448",
-        "M321 116V157Q321 165 329 165H348",
-        "M472 165H488Q496 165 496 157V116",
+        { path: "M112 83H139" },
+        { path: "M235 83H262" },
+        { path: "M380 83H448" },
+        { path: "M321 116V157Q321 165 329 165H348", tone: "optional" },
+        { path: "M472 165H488Q496 165 496 157V116", tone: "optional" },
       ],
     },
     portrait: {
@@ -62,11 +62,11 @@ const diagrams = new Map<string, { label: string; landscape: Layout; portrait: L
         { x: 166, y: 260, width: 100, height: 62, label: "Draco Worker", caption: "可选", tone: "optional" },
       ],
       arrows: [
-        "M86 78V104",
-        "M86 166V192",
-        "M86 254V342",
-        "M156 223H208Q216 223 216 231V260",
-        "M216 322V365Q216 373 208 373H156",
+        { path: "M86 78V104" },
+        { path: "M86 166V192" },
+        { path: "M86 254V342" },
+        { path: "M156 223H208Q216 223 216 231V260", tone: "optional" },
+        { path: "M216 322V365Q216 373 208 373H156", tone: "optional" },
       ],
     },
   },
@@ -82,14 +82,14 @@ function stageLayout(stages: readonly PipelineStage[], portrait: boolean): Layou
   });
   const arrows = nodes.slice(1).map((node, index) => {
     const previous = nodes[index];
-    if (portrait) return "M140 " + (previous.y + height) + "V" + node.y;
+    if (portrait) return { path: "M140 " + (previous.y + height) + "V" + node.y };
     const edge = previous.x + previous.width;
     node.x = edge + gap;
-    return "M" + edge + " " + (padding + height / 2) + "H" + node.x;
+    return { path: "M" + edge + " " + (padding + height / 2) + "H" + node.x };
   });
   const last = nodes[nodes.length - 1];
   const width = last.x + last.width + padding;
-  return { nodes, arrows, viewBox: "0 0 " + width + " " + (last.y + height + padding), compact: !portrait && width <= 420 };
+  return { nodes, arrows, viewBox: "0 0 " + width + " " + (last.y + height + padding) };
 }
 
 function Flow({ layout, label, portrait = false }: {
@@ -104,29 +104,33 @@ function Flow({ layout, label, portrait = false }: {
     <svg
       className={portrait ? "diagram diagram--portrait" : "diagram diagram--landscape"}
       viewBox={layout.viewBox ?? (portrait ? "0 0 280 420" : "0 0 560 220")}
-      data-compact={layout.compact ? "" : undefined}
       role="img"
       aria-label={label}
     >
       <defs>
-        <marker id={arrowId} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
-          <path className="diagram-line" d="M2 1L6 4L2 7" />
+        <marker id={arrowId} viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+          <path className="diagram-arrowhead" d="M1.5 1.5 L6.5 4 L1.5 6.5 Z" />
         </marker>
         <pattern id={hatchId} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
           <path className="diagram-hatch" d="M0 0V7" />
         </pattern>
       </defs>
 
-      {layout.lane && <rect className="diagram-lane" {...layout.lane} rx="12" />}
-      {layout.arrows.map((path) => (
-        <path key={path} className="diagram-line" d={path} markerEnd={"url(#" + arrowId + ")"} />
+      {layout.lane && (
+        <>
+          <rect className="diagram-lane" {...layout.lane} rx="12" />
+          <text className="diagram-lane-label" x={layout.lane.x + 10} y={layout.lane.y + 15}>WORKER THREAD</text>
+        </>
+      )}
+      {layout.arrows.map(({ path, tone }) => (
+        <path key={path} className="diagram-line" data-tone={tone} d={path} markerEnd={"url(#" + arrowId + ")"} />
       ))}
 
       {layout.nodes.map(({ x, y, width, height, label, caption, tone }) => (
         <g key={x + ":" + y} className="diagram-node" data-tone={tone}>
-          <rect className="diagram-node-box" x={x} y={y} width={width} height={height} rx="2" />
+          <rect className="diagram-node-box" x={x} y={y} width={width} height={height} rx="6" />
           {tone === "optional" && (
-            <rect x={x} y={y} width={width} height={height} rx="2" fill={"url(#" + hatchId + ")"} />
+            <rect x={x} y={y} width={width} height={height} rx="6" fill={"url(#" + hatchId + ")"} />
           )}
           <text x={x + width / 2} y={y + height / 2 - (caption ? 8 : 0)} className="diagram-node-label"
             textLength={layout.viewBox && label.length * 14 > width - 18 ? width - 18 : undefined} lengthAdjust="spacingAndGlyphs">{label}</text>

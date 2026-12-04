@@ -2,6 +2,8 @@ import * as THREE from "three";
 
 const signal = new THREE.Color("#F26A2E");
 const ember = new THREE.Color("#FF8A4C");
+const alloyEdge = new THREE.Color("#B8D6F5");
+const crystalEdge = new THREE.Color("#FFB980");
 
 export function createShaderUniforms() {
   return {
@@ -9,11 +11,14 @@ export function createShaderUniforms() {
     uLight: { value: 0 },
     uScan: { value: 0 },
     uScanY: { value: 0 },
+    uScanWorldY: { value: 0 },
+    uPulse: { value: 0 },
     uQuilt: { value: 0 },
     uWire: { value: 0 },
     uPixelRatio: { value: 1 },
     uSignal: { value: signal },
     uEmber: { value: ember },
+    uHighlightPos: { value: new THREE.Vector3() },
   };
 }
 
@@ -27,6 +32,7 @@ const output = `
 const luminance = "vec3(0.2126, 0.7152, 0.0722)";
 
 export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
+  const uNearFade = { value: 1 };
   const material = new THREE.MeshPhysicalMaterial({
     color: "#1C1F26",
     metalness: 0.85,
@@ -38,8 +44,9 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
 
   material.customProgramCacheKey = () => "sculpture-alloy";
   material.onBeforeCompile = (shader) => {
-    const { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber } = uniforms;
-    Object.assign(shader.uniforms, { uLight, uScan, uScanY, uQuilt, uWire, uSignal, uEmber });
+    const { uLight, uScan, uScanWorldY, uQuilt, uWire, uSignal, uEmber } = uniforms;
+    Object.assign(shader.uniforms, { uLight, uScan, uScanWorldY, uQuilt, uWire, uSignal, uEmber, uNearFade });
+    shader.uniforms.uAlloyEdge = { value: alloyEdge };
     shader.uniforms.uSignalChunk = { value: Number(signalChunk) };
     shader.vertexShader = `
       attribute vec3 barycentric;
@@ -52,8 +59,8 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
       vSculptWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
     `);
     shader.fragmentShader = `
-      uniform float uLight, uScan, uScanY, uQuilt, uWire, uSignalChunk;
-      uniform vec3 uSignal, uEmber;
+      uniform float uLight, uScan, uScanWorldY, uQuilt, uWire, uSignalChunk, uNearFade;
+      uniform vec3 uSignal, uEmber, uAlloyEdge;
       varying vec3 vBarycentric, vSculptWorld;
       varying vec2 vMachining;
 
@@ -66,8 +73,8 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
         float groove = abs(fract(vMachining.y * 3.0 + 0.28) - 0.5);
         float channel = cut(groove, 0.085);
         float plates = cut(sin(vMachining.x * 56.5487), 0.025);
-        float brushed = 0.5 + 0.5 * sin(vMachining.x * 5500.0 + sin(vMachining.y * 68.0) * 0.4);
-        brushed = mix(brushed, 0.5, smoothstep(0.00008, 0.0008, fwidth(vMachining.x)));
+        float brushed = 0.5 + 0.5 * sin(vMachining.x * 2400.0 + sin(vMachining.y * 68.0) * 0.4);
+        brushed = mix(brushed, 0.5, smoothstep(0.00005, 0.00055, fwidth(vMachining.x)));
         float inlay = cut(vMachining.y - 0.25, 0.010);
         diffuseColor.rgb *= mix(1.85, 1.0, uLight) *
           (1.0 - channel * mix(0.67, 0.72, uLight)) *
@@ -76,38 +83,60 @@ export function createAlloy(uniforms: StageUniforms, signalChunk: boolean) {
         diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.61, 0.23, 0.09) * 0.65, vec3(0.70, 0.24, 0.08), uLight), inlay * 0.73);
         diffuseColor.rgb = mix(diffuseColor.rgb, uSignal * 0.75, uSignalChunk * uQuilt * 0.78);
       `)
+      .replace("#include <roughnessmap_fragment>", `
+        #include <roughnessmap_fragment>
+        vec3 normalDx = dFdx(vNormal);
+        vec3 normalDy = dFdy(vNormal);
+        float normalVariance = 0.35 * (dot(normalDx, normalDx) + dot(normalDy, normalDy));
+        roughnessFactor = clamp(roughnessFactor + channel * 0.28 + plates * 0.22 +
+          (brushed - 0.5) * 0.06, 0.08, 0.92);
+        roughnessFactor = min(sqrt(roughnessFactor * roughnessFactor + normalVariance), 0.92);
+      `)
       .replace("#include <opaque_fragment>", `
-        float slice = vSculptWorld.y - uScanY;
-        float sectionEdge = cut(slice, 0.018) * uScan;
-        float sectionHalo = exp(-abs(slice) * 13.0) * uScan;
+        float slice = vSculptWorld.y - uScanWorldY;
+        float sectionEdge = cut(slice, 0.015) * uScan;
+        float sectionHalo = exp(-abs(slice) * (slice > 0.0 ? 26.0 : 9.0)) * uScan;
         float traces = cut(groove - 0.085, 0.009) * smoothstep(-0.18, 0.1, sin(vMachining.x * 56.5487));
         float etched = traces * (0.10 + 0.75 * sectionHalo) + inlay * 0.07;
         vec3 edgeAA = smoothstep(vec3(0.0), max(fwidth(vBarycentric) * 1.22, vec3(0.001)), vBarycentric);
         float triangleLine = 1.0 - min(min(edgeAA.x, edgeAA.y), edgeAA.z);
-        vec3 alloy = outgoingLight * min(1.0, mix(0.76, 2.2, uLight) / max(dot(outgoingLight, HDR_LUMINANCE), 0.001));
+        float seams = channel + plates * 0.7;
+        float bevel = clamp(length(vec2(dFdx(seams), dFdy(seams))), 0.0, 1.0);
+        float fresnel = pow(1.0 - clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0), 3.6);
+        vec3 alloy = outgoingLight + uAlloyEdge * bevel * 0.12;
+        alloy += mix(uAlloyEdge * 0.14, vec3(0.08), uLight) * fresnel;
+        alloy *= min(1.0, mix(1.35, 2.0, uLight) / max(dot(alloy, HDR_LUMINANCE), 0.001));
         vec3 cadDark = vec3(0.010, 0.017, 0.032) +
-          (alloy * 0.19 + triangleLine * vec3(0.20, 0.31, 0.46) + uEmber * traces * 0.35);
-        vec3 ceramic = vec3(0.50, 0.54, 0.59) + alloy * 0.12;
-        vec3 cadLight = mix(ceramic, vec3(0.018, 0.062, 0.140), triangleLine * 0.92) + uSignal * traces * 0.30;
+          (alloy * 0.19 + triangleLine * vec3(0.30, 0.58, 0.86) + uEmber * traces * 0.35);
+        vec3 ceramic = vec3(0.72, 0.77, 0.83) + alloy * 0.12;
+        vec3 cadLight = mix(ceramic, vec3(0.05, 0.16, 0.32), triangleLine * 0.92) + uSignal * traces * 0.30;
         vec3 cad = mix(cadDark, cadLight, uLight);
         outgoingLight = mix(alloy + etched * uEmber, cad, uWire);
-        outgoingLight += uSignal * sectionHalo * 0.31 + mix(uEmber * 4.4, uSignal * 2.2, uLight) * sectionEdge;
+        outgoingLight += uScan * step(0.0, slice) * triangleLine * vec3(0.26, 0.73, 0.91) * 0.18;
+        outgoingLight += uSignal * sectionHalo * 0.31 + mix(uEmber * 3.6, uSignal * 1.8, uLight) * sectionEdge;
         outgoingLight += uQuilt * (1.0 - uWire) * triangleLine * vec3(0.041, 0.070, 0.092);
         outgoingLight += uSignalChunk * uQuilt * uSignal * (0.33 + 0.16 * triangleLine);
+        // Keep derivatives above the discard and the surviving fragments in the opaque depth pass.
+        float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        if (noise >= uNearFade) discard;
         #include <opaque_fragment>
       `.replace("HDR_LUMINANCE", luminance));
   };
 
-  return material;
+  return { material, uNearFade };
 }
 
 export function createCrystalShader(uniforms: StageUniforms) {
   return new THREE.ShaderMaterial({
-    uniforms,
+    uniforms: { ...uniforms, uCrystalEdge: { value: crystalEdge } },
     vertexShader: `
-      varying vec3 vLocal, vNormalView, vView;
+      attribute vec3 barycentric;
+      varying vec3 vLocal, vNormalView, vView, vFacet;
+      varying float vWorldY;
       void main() {
         vLocal = position;
+        vFacet = barycentric;
+        vWorldY = (modelMatrix * vec4(position, 1.0)).y;
         vec4 view = modelViewMatrix * vec4(position, 1.0);
         vView = -view.xyz;
         vNormalView = normalMatrix * normal;
@@ -115,9 +144,10 @@ export function createCrystalShader(uniforms: StageUniforms) {
       }
     `,
     fragmentShader: `
-      uniform float uTime, uWire, uScan, uScanY, uLight;
-      uniform vec3 uSignal, uEmber;
-      varying vec3 vLocal, vNormalView, vView;
+      uniform float uTime, uWire, uScan, uScanWorldY, uLight, uPulse;
+      uniform vec3 uSignal, uEmber, uCrystalEdge;
+      varying vec3 vLocal, vNormalView, vView, vFacet;
+      varying float vWorldY;
 
       float hash(vec3 p) {
         return fract(sin(dot(p, vec3(91.7, 191.3, 37.7))) * 43758.5453);
@@ -136,17 +166,24 @@ export function createCrystalShader(uniforms: StageUniforms) {
       void main() {
         vec3 n = normalize(vNormalView);
         float rim = pow(1.0 - max(0.0, dot(n, normalize(vView))), 2.9);
-        float turbulence = smoothNoise(vLocal * 5.7 + vec3(0.0, uTime * 0.62, 0.0));
-        turbulence += 0.28 * smoothNoise(vLocal * 12.0 - vec3(0.0, uTime * 0.38, 0.0));
+        vec3 refraction = refract(-normalize(vView), n, 0.72);
+        float turbulence = smoothNoise((vLocal + refraction * 0.18) * 5.7 + vec3(0.0, uTime * 0.62, 0.0));
+        turbulence += 0.28 * smoothNoise((vLocal + refraction * 0.42) * 12.0 - vec3(0.0, uTime * 0.38, 0.0));
         float stripe = abs(fract(vLocal.y * 8.0 - uTime * 0.37 + turbulence * 1.46) - 0.5);
         float contour = 1.0 - smoothstep(0.045, 0.045 + max(fwidth(stripe), 0.014), stripe);
         float facet = max(0.0, dot(n, normalize(vec3(0.12, 0.84, 0.4))));
         float pulse = 0.88 + 0.12 * sin(uTime * 2.2);
         vec3 hot = mix(uSignal, uEmber, clamp(rim + contour, 0.0, 1.0));
-        vec3 body = mix(hot, uSignal * vec3(0.92, 0.62, 0.55), uLight);
+        vec3 body = mix(hot, vec3(0.82, 0.34, 0.10), uLight);
         float gain = mix(1.0, 0.46, uLight);
         vec3 energy = body * (0.43 + facet * 0.48 + mix(2.9, 1.6, uLight) * rim + mix(1.7, 2.2, uLight) * contour) * pulse * gain;
-        energy += mix(uEmber * 1.2, uSignal * 0.8, uLight) * exp(-abs(vLocal.y - uScanY) * 27.0) * uScan;
+        // Flat normals can stay constant across a fragment quad, so trace the actual facet edges too.
+        vec3 facetAA = smoothstep(vec3(0.0), max(fwidth(vFacet), vec3(0.001)), vFacet);
+        float facetEdge = 1.0 - min(min(facetAA.x, facetAA.y), facetAA.z);
+        float normalEdge = clamp(length(fwidth(n)) * 2.2, 0.0, 1.0);
+        energy += uCrystalEdge * max(normalEdge, facetEdge * (0.18 + 0.45 * rim));
+        energy += mix(uEmber * 1.2, uSignal * 0.8, uLight) * exp(-abs(vWorldY - uScanWorldY) * 27.0) * uScan;
+        energy += uCrystalEdge * uPulse * (0.15 + 0.55 * rim + 0.40 * contour);
         gl_FragColor = vec4(energy * mix(1.0, 0.68, uWire), 1.0);
         ${output}
       }
@@ -212,8 +249,9 @@ export function createPointShader(uniforms: StageUniforms, lattice: boolean) {
     depthWrite: false,
     vertexShader: `
       uniform float uTime, uPixelRatio, uLattice;
+      uniform vec3 uHighlightPos;
       attribute float aHeat, aSize;
-      varying float vHeat, vDepth;
+      varying float vHeat, vDepth, vHighlight;
       void main() {
         vec3 p = position;
         vec3 drift = vec3(sin(p.y + uTime * 0.19), cos(p.x + uTime * 0.13), sin(p.z + uTime * 0.22));
@@ -221,14 +259,16 @@ export function createPointShader(uniforms: StageUniforms, lattice: boolean) {
         vec4 view = modelViewMatrix * vec4(p, 1.0);
         vHeat = aHeat;
         vDepth = -view.z;
-        gl_PointSize = uPixelRatio * clamp(aSize * 11.0 / max(vDepth, 1.9), 0.9, mix(5.0, 3.0, uLattice));
+        vHighlight = uLattice * (1.0 - smoothstep(1.05, 1.35, distance(p, uHighlightPos)));
+        gl_PointSize = uPixelRatio * clamp(aSize * 11.0 / max(vDepth, 1.9), 0.9, mix(5.0, 3.0, uLattice)) *
+          mix(1.0, 1.2, vHighlight);
         gl_Position = projectionMatrix * view;
       }
     `,
     fragmentShader: `
       uniform float uLight, uTime, uQuilt, uLattice;
       uniform vec3 uSignal, uEmber;
-      varying float vHeat, vDepth;
+      varying float vHeat, vDepth, vHighlight;
       void main() {
         float disc = length(gl_PointCoord - 0.5) * 2.0;
         float skirt = exp(-3.2 * disc * disc) * (1.0 - smoothstep(0.58, 1.0, disc));
@@ -238,7 +278,7 @@ export function createPointShader(uniforms: StageUniforms, lattice: boolean) {
         vec3 tint = mix(silver, warm, smoothstep(0.42, 0.79, vHeat));
         float dustFade = smoothstep(2.0, 6.0, vDepth) * (1.0 - smoothstep(13.0, 28.0, vDepth));
         float alpha = mix(dustFade * 0.68 * mix(1.0, 0.6, uLight), uQuilt * 0.92, uLattice);
-        gl_FragColor = vec4(tint, alpha * skirt * spark);
+        gl_FragColor = vec4(tint * mix(1.0, 1.45, vHighlight), alpha * skirt * spark);
         ${output}
       }
     `,
@@ -280,13 +320,13 @@ export function createBackdrop(uniforms: StageUniforms) {
         darkRoom += room.y * halo * vec3(-0.033, -0.014, 0.022);
         darkRoom += room.z * (0.55 * halo + 0.65 * horizon) * vec3(0.020, 0.034, 0.059);
         darkRoom *= 1.0 - falloff * 0.45;
-        vec3 lightRoom = vec3(0.73, 0.81, 0.94);
-        lightRoom += halo * vec3(0.72, 0.79, 0.74);
+        vec3 lightRoom = vec3(0.79, 0.81, 0.85);
+        lightRoom += halo * vec3(0.14, 0.14, 0.15);
         lightRoom += horizon * vec3(0.030, 0.030, 0.026);
         lightRoom += room.x * (amberAir * vec3(0.16, 0.05, -0.06) + vec3(0.02, 0.0, -0.03));
         lightRoom += room.y * (halo * vec3(-0.10, -0.03, 0.02) + vec3(-0.03, -0.01, 0.0));
         lightRoom += room.z * (vec3(-0.06, -0.03, 0.02) + horizon * vec3(-0.05, -0.01, 0.03));
-        lightRoom *= 1.0 - falloff * 0.34;
+        lightRoom *= 1.0 - falloff * 0.18;
         float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
         vec3 light = mix(darkRoom, lightRoom, uLight) + grain * mix(0.006, 0.012, uLight);
         gl_FragColor = vec4(light, uOpacity);

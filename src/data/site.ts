@@ -91,7 +91,7 @@ export const projects: readonly Project[] = [
     scene: {
       mode: "MQLT",
       calloutLabel: "CHUNK 04 · SHARED QUANTIZATION",
-      camera: { radius: 6.2, elevation: 14, yaw: -48, fov: 44 },
+      camera: { radius: 6.6, elevation: 14, yaw: -48, fov: 44 },
     },
     stages: [
       { label: "三角网格" },

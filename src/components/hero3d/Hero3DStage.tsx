@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import type { StageController } from "./stageScene";
 import type { StageBox } from "./stageLayout";
-import { chapters, closingChapterIndex, modeLabels, modes } from "./story";
+import { chapterMode, chapters, closingChapterIndex, modeLabels, modes } from "./story";
 import type { DisplayMode, SceneInput, StageStats } from "./story";
 import type { StoryController } from "./storyScroll";
 
@@ -80,12 +80,18 @@ function StaticSculpture() {
   );
 }
 
-export function Hero3DStage({ project, story, onStats }: {
+export function Hero3DStage({ project, story, onStats, onChapterChange }: {
   project: string | null;
   onStats(stats: StageStats | null): void;
+  onChapterChange(chapter: number): void;
   story: RefObject<StoryController | null>;
 }) {
-  const [mode, setMode] = useState<DisplayMode>("AUTO");
+  const [{ mode, announcement, sequence }, setControls] = useState<{
+    mode: DisplayMode;
+    announcement: string;
+    sequence: number;
+  }>({ mode: "AUTO", announcement: "", sequence: 0 });
+  const [resetting, setResetting] = useState(false);
   const [chapter, setChapter] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const input = useRef<SceneInput>({ mode, project });
@@ -97,7 +103,30 @@ export function Hero3DStage({ project, story, onStats }: {
   const rail = useRef<HTMLElement>(null);
   const bearing = useRef<HTMLSpanElement>(null);
   const progress = useRef<HTMLDivElement>(null);
+  const resetTimer = useRef<number | undefined>(undefined);
   const selected = modes.indexOf(mode);
+
+  function selectMode(next: DisplayMode | ((current: DisplayMode) => DisplayMode)) {
+    setControls((current) => {
+      const mode = typeof next === "function" ? next(current.mode) : next;
+      if (mode === current.mode) return current;
+      return {
+        mode,
+        announcement: mode === "AUTO" ? "已切换为自动显示模式" : `已切换为 ${modeLabels[mode]} 模式`,
+        sequence: current.sequence + 1,
+      };
+    });
+  }
+
+  function resetView() {
+    stage.current?.resetView();
+    setControls((current) => ({ ...current, announcement: "已重置视角", sequence: current.sequence + 1 }));
+    setResetting(true);
+    window.clearTimeout(resetTimer.current);
+    resetTimer.current = window.setTimeout(() => setResetting(false), 340);
+  }
+
+  useEffect(() => () => window.clearTimeout(resetTimer.current), []);
 
   useLayoutEffect(() => {
     const slot = document.querySelector<HTMLElement>('[data-slot="hero"]');
@@ -129,6 +158,7 @@ export function Hero3DStage({ project, story, onStats }: {
       if (chapterRef.current !== frame.chapter) {
         chapterRef.current = frame.chapter;
         setChapter(frame.chapter);
+        onChapterChange(frame.chapter);
       }
       const box = frame.drawerBox ?? frame.box;
       if (box !== lastBox) {
@@ -161,7 +191,11 @@ export function Hero3DStage({ project, story, onStats }: {
           if (bearing.current && bearing.current.textContent !== angles) bearing.current.textContent = angles;
         },
         nextMode() {
-          setMode((current) => modes[(modes.indexOf(current) + 1) % modes.length]);
+          const effective = chapterMode(chapters[chapterRef.current]);
+          selectMode((current) => {
+            const next = (modes.indexOf(current === "AUTO" ? effective : current) + 1) % modes.length;
+            return modes[current === "AUTO" && next === 0 ? 1 : next];
+          });
         },
         unavailable,
       });
@@ -175,7 +209,7 @@ export function Hero3DStage({ project, story, onStats }: {
       controller?.dispose();
       stage.current = null;
     };
-  }, [story, onStats]);
+  }, [story, onStats, onChapterChange]);
 
   function onModeKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     let next: number;
@@ -187,7 +221,7 @@ export function Hero3DStage({ project, story, onStats }: {
       default: return;
     }
     event.preventDefault();
-    setMode(modes[next]);
+    selectMode(modes[next]);
     event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=radio]")[next]?.focus();
   }
 
@@ -200,7 +234,10 @@ export function Hero3DStage({ project, story, onStats }: {
         <div ref={canvas} className="stage-canvas" />
       </div>
 
-      {status === "unavailable" && <p className="sr-only" role="status">当前环境未启用 WebGL2，已切换为静态核心展示。</p>}
+      {status === "unavailable" && <p className="sr-only" role="status">3D 舞台暂不可用，已切换为静态核心展示。</p>}
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
+        <span key={sequence}>{announcement}</span>
+      </span>
 
       <div ref={callout} className="callout-pin" aria-hidden="true" lang="en">
         <div className="callout-anchor">
@@ -243,11 +280,12 @@ export function Hero3DStage({ project, story, onStats }: {
                 aria-label={value === "AUTO" ? value : modeLabels[value]}
                 aria-checked={mode === value}
                 tabIndex={mode === value ? 0 : -1}
-                onClick={() => setMode(value)}
+                onClick={() => selectMode(value)}
               >{value}</button>
             ))}
           </div>
-          <button className="camera-reset" type="button" aria-label="重置视角" title="重置视角" onClick={() => stage.current?.resetView()}>
+          <button className="camera-reset" type="button" aria-label="重置视角" title="重置视角"
+            data-resetting={resetting ? "" : undefined} onClick={resetView}>
             <RotateCcw size={18} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />
           </button>
           <span ref={bearing} className="viewport-bearing hud" lang="en" aria-hidden="true" />

@@ -37,7 +37,7 @@ function EngineeringStamp() {
       <g className="hero-stamp-ring">
         <circle cx="64" cy="64" r="60" strokeDasharray="1 5" />
         <circle cx="64" cy="64" r="32" />
-        <text lang="en" textLength="270"><textPath href="#hero-stamp-type">3MF · MQLT · TYPESCRIPT · MIT · WEB 3D · </textPath></text>
+        <text lang="en" textLength="264"><textPath href="#hero-stamp-type">3MF · MQLT · TYPESCRIPT · MIT · WEB 3D · </textPath></text>
       </g>
       <path className="hero-stamp-mark" d="M64 51v26m-13-13h26m-22-9 18 18m0-18-18 18" />
       <circle className="hero-stamp-center" cx="64" cy="64" r="3" />
@@ -89,14 +89,14 @@ export function Overview({ triangles, stats, onOpen }: OverviewProps) {
                 <span className="viewport-loading">LOADING WEBGL2 GEOMETRY</span>
                 <span className="viewport-stats">
                   VERTS {stats?.vertices.toLocaleString("en-US") ?? "—"}<Sep />CHUNKS {stats?.chunks ?? "—"}
-                  <span className="engine-readout"><Sep />WEBGL2 · THREE r{stats?.revision ?? "187"}</span>
+                  <span className="engine-readout">WEBGL2 · THREE r{stats?.revision ?? "187"}</span>
                 </span>
               </p>
               <p className="scroll-hint hud-zh">向下滚动，雕塑随镜展开 <ArrowDown size={14} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" /></p>
             </div>
             <div className="hero-details hero-intro-item" data-fade-unit>
               <p className="hero-tags">{site.tags.map((tag, index) => <Fragment key={tag}>{index > 0 && <Sep />}{tag}</Fragment>)}</p>
-              <p className="hero-control-hint hud-zh">拖拽转动核心<Sep />点击切换视图</p>
+              <p className="hero-control-hint hud-zh"><span>拖拽转动核心<Sep />点击切换视图</span></p>
             </div>
           </div>
         </div>

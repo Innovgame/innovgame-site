@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MouseEvent } from "react";
 import { Hero3DStage } from "./components/hero3d/Hero3DStage";
-import { chapterForHash, chapters, projectChapterIndex } from "./components/hero3d/story";
+import { chapterForHash, chapters, closingChapterIndex, projectChapterIndex } from "./components/hero3d/story";
 import { attachStory } from "./components/hero3d/storyScroll";
 import type { StoryController } from "./components/hero3d/storyScroll";
 import { Overview } from "./components/Overview";
@@ -33,6 +33,8 @@ export function App() {
   const previousProject = useRef<Project | undefined>(undefined);
   const opener = useRef<{ link: HTMLAnchorElement; scroll: number } | null>(null);
   const [stats, setStats] = useState<StageStats | null>(null);
+  const [chapter, setChapter] = useState(0);
+  const activeLocation = chapter === 0 ? "#top" : chapter === closingChapterIndex ? "#about" : "#projects";
 
   useLayoutEffect(() => {
     document.title = site.title;
@@ -94,8 +96,8 @@ export function App() {
         main.current?.focus({ preventScroll: true });
         story.current?.goTo(0);
       }}>跳到{site.name}主要内容</a>
-      <TopNav />
-      <Hero3DStage story={story} project={project?.id ?? null} onStats={setStats} />
+      <TopNav activeLocation={activeLocation} />
+      <Hero3DStage story={story} project={project?.id ?? null} onStats={setStats} onChapterChange={setChapter} />
       <main ref={main} id="main-content" className="story" tabIndex={-1}>
         <Overview triangles={triangles} stats={stats} onOpen={openProject} />
       </main>

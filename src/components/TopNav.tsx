@@ -3,7 +3,7 @@ import { BrandMark } from "./icons/BrandMark";
 import { GithubMark } from "./icons/GithubMark";
 import { ThemeToggle } from "./ThemeToggle";
 
-export function TopNav() {
+export function TopNav({ activeLocation }: { activeLocation: "#top" | "#projects" | "#about" }) {
   return (
     <header className="site-header site-wrap">
       <a className="brand" href="#top" aria-label={site.name}>
@@ -12,9 +12,9 @@ export function TopNav() {
       </a>
 
       <nav className="nav-links" aria-label="主导航">
-        <a href="#top">首页</a>
-        {projects.length > 0 && <a href="#projects">作品</a>}
-        <a href="#about">关于</a>
+        <a href="#top" aria-current={activeLocation === "#top" ? "location" : undefined}>首页</a>
+        {projects.length > 0 && <a href="#projects" aria-current={activeLocation === "#projects" ? "location" : undefined}>作品</a>}
+        <a href="#about" aria-current={activeLocation === "#about" ? "location" : undefined}>关于</a>
       </nav>
 
       <div className="nav-actions">
