@@ -1,30 +1,20 @@
-import { projects, site } from "../data/site";
+import { site } from "../data/site";
 import { ExternalButton } from "./Actions";
-import { GithubCopy } from "./GithubCopy";
-import { ExternalArrow } from "./icons/ExternalArrow";
+import { SiteAddressCopy } from "./SiteAddressCopy";
 
 export function ContactDock() {
   return (
-    <section className="contact-card graphite" aria-labelledby="contact-title">
+    <div className="contact-content">
       <div>
-        <h2 id="contact-title" className="section-title"><span>合作交流或技术探讨，</span><wbr />从 GitHub 开始。</h2>
-        <p className="contact-url select-all font-mono" lang="en">{site.githubLabel}</p>
+        <h2 id="contact-title" className="section-title" data-reveal data-fade-unit>持续折腾，<br />把想法做成工具。</h2>
+        <p className="lead contact-description" data-fade-unit>这里记录橙子在 Web 3D 几何处理、TypeScript 工具库与 AI 辅助工程上的开源实践，更多项目持续整理中。</p>
       </div>
       <div className="contact-actions">
-        <div className="action-row">
-          <GithubCopy />
-          <ExternalButton href={site.githubUrl}>打开 GitHub</ExternalButton>
+        <div className="action-row" data-fade-unit>
+          <ExternalButton href={site.githubUrl}>开源仓库</ExternalButton>
+          <SiteAddressCopy />
         </div>
-        <ul className="contact-issues" role="list">
-          {projects.map((project) => (
-            <li key={project.id}>
-              <a className="text-action" href={project.issuesUrl} target="_blank" rel="noopener noreferrer" lang="en">
-                {project.name} Issues <ExternalArrow />
-              </a>
-            </li>
-          ))}
-        </ul>
       </div>
-    </section>
+    </div>
   );
 }

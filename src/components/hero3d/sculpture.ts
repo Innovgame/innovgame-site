@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { ProjectSceneMode } from "../../data/site";
 import { createAlloy, createCrystalShader, createPointShader, createScanShader } from "./shaders";
 import type { createShaderUniforms } from "./shaders";
 
@@ -195,17 +196,19 @@ function traceArcs(radius: number, arcs: readonly Arc[]) {
   return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
 }
 
-function createGimbals() {
+function createGimbals(uniforms: Uniforms) {
   const metal = new THREE.MeshPhysicalMaterial({ color: "#47576B", metalness: 0.8, roughness: 0.29, clearcoat: 0.65, envMapIntensity: 0.61 });
   metal.customProgramCacheKey = () => "gimbal-metal";
   metal.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", [
-      "outgoingLight *= min(1.0, 0.76 / max(dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722)), 0.001));",
+    shader.uniforms.uLight = uniforms.uLight;
+    shader.fragmentShader = "uniform float uLight;\n" + shader.fragmentShader.replace("#include <opaque_fragment>", [
+      "outgoingLight *= min(1.0, mix(0.76, 1.8, uLight) / max(dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722)), 0.001));",
       "#include <opaque_fragment>",
     ].join("\n"));
   };
   const ticks = new THREE.LineBasicMaterial({ color: "#9DACC0", transparent: true, opacity: 0.66, depthWrite: false });
   const tracer = new THREE.LineBasicMaterial({ color: hot.clone().multiplyScalar(3.1), transparent: true, opacity: 0.76, depthWrite: false });
+  const marker = new THREE.MeshBasicMaterial({ color: hot.clone().multiplyScalar(3.7) });
   const primary = new THREE.Group();
   const secondary = new THREE.Group();
   const tertiary = new THREE.Group();
@@ -215,7 +218,7 @@ function createGimbals() {
     new THREE.LineSegments(radialSegments(3.09, 72, (index) => index % 6 === 0 ? 0.25 : index % 3 === 0 ? 0.16 : 0.087), ticks),
     new THREE.LineSegments(traceArcs(2.8, [[0.17, 1.49], [1.65, 3.29], [3.49, 5.96]]), ticks),
     new THREE.LineSegments(traceArcs(3.205, [[0.85, 1.01], [2.18, 2.51], [4.59, 5.63]]), tracer),
-    new THREE.Mesh(machinedArc(3.14, 0.021, 0.098, [[4.94, 5.29]]), new THREE.MeshBasicMaterial({ color: hot.clone().multiplyScalar(3.7) })),
+    new THREE.Mesh(machinedArc(3.14, 0.021, 0.098, [[4.94, 5.29]]), marker),
   );
   secondary.add(
     new THREE.Mesh(machinedArc(3.02, 0.055, 0.053, [[0.12, 1.28], [1.53, 2.72], [2.91, 4.1], [4.28, 6.16]]), metal),
@@ -236,7 +239,7 @@ function createGimbals() {
     ], 3),
   ), axesMaterial);
 
-  return { primary, secondary, tertiary, metal, ticks, tracer, axes, axesMaterial };
+  return { primary, secondary, tertiary, metal, ticks, tracer, marker, axes, axesMaterial };
 }
 
 function pointGeometry(points: number[], heat: number[], sizes: number[]) {
@@ -299,7 +302,7 @@ export function createSculpture(uniforms: Uniforms) {
   carrier.add(corona, innerCorona);
   group.add(carrier);
 
-  const gimbal = createGimbals();
+  const gimbal = createGimbals(uniforms);
   group.add(gimbal.primary, gimbal.secondary, gimbal.tertiary, gimbal.axes);
   const lattice = new THREE.Points(latticeGeometry(), createPointShader(uniforms, true));
   group.add(lattice);
@@ -307,14 +310,26 @@ export function createSculpture(uniforms: Uniforms) {
   group.add(scan);
 
   const darkAlloy = new THREE.Color("#1C1F26");
-  const lightAlloy = new THREE.Color("#A9AEB5");
+  const lightAlloy = new THREE.Color("#5E6875");
   const darkRing = new THREE.Color("#546980");
-  const lightRing = new THREE.Color("#8292A6");
+  const lightRing = new THREE.Color("#7F8B9A");
   const darkTicks = new THREE.Color("#A6BDD2");
-  const lightTicks = new THREE.Color("#344A60");
+  const lightTicks = new THREE.Color("#2B3D50");
   const cadTicks = new THREE.Color("#E0EFFB");
+  const lightCadTicks = new THREE.Color("#1D4F78");
+  const lightTickBlend = new THREE.Color();
+  const darkBoundary = boundary.color.clone();
+  const lightBoundary = new THREE.Color("#1F3A52");
   const darkCage = new THREE.Color("#A6D9EC");
-  const lightCage = new THREE.Color("#48819B");
+  const lightCage = new THREE.Color("#2C6E8E");
+  const darkAxes = gimbal.axesMaterial.color.clone();
+  const lightAxes = new THREE.Color("#2F5B80");
+  const darkTracer = gimbal.tracer.color.clone();
+  const lightTracer = signal.clone().multiplyScalar(1.10);
+  const darkMarker = gimbal.marker.color.clone();
+  const lightMarker = signal.clone().multiplyScalar(1.25);
+  const darkCorona = coronaMaterial.color.clone();
+  const lightCorona = signal.clone().multiplyScalar(1.20);
   const highlight = chunks.find(({ index }) => index === 3)!;
   const pickables: THREE.Mesh[] = [];
   group.traverse((part) => {
@@ -323,6 +338,7 @@ export function createSculpture(uniforms: Uniforms) {
   });
 
   function update(time: number, progress: number) {
+    const { lerp } = THREE.MathUtils;
     const { uLight, uQuilt, uWire, uScan, uScanY } = uniforms;
     const light = uLight.value, quilt = uQuilt.value, wire = uWire.value, scanAmount = uScan.value;
     shell.rotation.set(1.03 - quilt * 0.20, -0.34 + time * 0.108 + progress * 0.42, -0.29 + quilt * 0.24);
@@ -330,11 +346,10 @@ export function createSculpture(uniforms: Uniforms) {
     let bound = Math.max(3.59, Math.hypot(2.92, uScanY.value) * Number(scanAmount > .015));
     for (const { part, material, centroid, direction, cage, edges, radius, cageRadius } of chunks) {
       material.color.copy(darkAlloy).lerp(lightAlloy, light);
-      material.metalness = THREE.MathUtils.lerp(.85, .70, light);
-      material.roughness = THREE.MathUtils.lerp(.22, .34, light);
-      material.clearcoat = THREE.MathUtils.lerp(1, .55, light);
-      material.clearcoatRoughness = THREE.MathUtils.lerp(.12, .20, light);
-      material.envMapIntensity = THREE.MathUtils.lerp(1.1, .85, light);
+      material.metalness = lerp(.85, .88, light);
+      material.roughness = lerp(.22, .24, light);
+      material.clearcoatRoughness = lerp(.12, .07, light);
+      material.envMapIntensity = lerp(1.1, 1.40, light);
       const assembly = THREE.MathUtils.smoothstep(scanAmount, 0.42, 1) * 0.033 *
         Math.exp(-Math.abs(centroid.y - uScanY.value) * 1.8);
       part.position.copy(centroid).addScaledVector(direction, separation + assembly);
@@ -343,18 +358,27 @@ export function createSculpture(uniforms: Uniforms) {
       edges.visible = quilt + wire > 0.02;
       bound = Math.max(bound, part.position.length() + (cage.visible ? cageRadius : radius));
     }
-    boundary.opacity = Math.max(quilt * 0.49, wire * 0.83);
-    bounding.opacity = quilt * 0.32;
+    boundary.opacity = Math.max(quilt * lerp(.49, .62, light), wire * lerp(.83, .90, light));
+    boundary.color.copy(darkBoundary).lerp(lightBoundary, light);
+    bounding.opacity = quilt * lerp(.32, .45, light);
     bounding.color.copy(darkCage).lerp(lightCage, light);
     gimbal.metal.color.copy(darkRing).lerp(lightRing, light);
-    gimbal.ticks.color.copy(darkTicks).lerp(cadTicks, wire * 0.6).lerp(lightTicks, light * 0.81);
-    gimbal.ticks.opacity = 0.54 + wire * 0.38;
+    gimbal.metal.metalness = lerp(.80, .90, light);
+    gimbal.metal.roughness = lerp(.29, .22, light);
+    gimbal.metal.envMapIntensity = lerp(.61, 1.20, light);
+    lightTickBlend.copy(lightTicks).lerp(lightCadTicks, wire * 0.6);
+    gimbal.ticks.color.copy(darkTicks).lerp(cadTicks, wire * 0.6).lerp(lightTickBlend, light);
+    gimbal.ticks.opacity = lerp(.54, .62, light) + wire * 0.38;
     gimbal.primary.rotation.set(0.32 - wire * 0.20, -0.32 + time * 0.13, -0.52 + wire * 0.29);
     gimbal.secondary.rotation.set(1.02 + quilt * 0.17, 0.24 - time * 0.083, 0.51);
     gimbal.tertiary.rotation.set(0.07, 0.13 + time * 0.047, -0.03);
     gimbal.axes.visible = wire > 0.02;
-    gimbal.axesMaterial.opacity = wire * 0.33;
+    gimbal.axesMaterial.opacity = wire * lerp(.33, .50, light);
+    gimbal.axesMaterial.color.copy(darkAxes).lerp(lightAxes, light);
     gimbal.tracer.opacity = 0.70 + wire * 0.18;
+    gimbal.tracer.color.copy(darkTracer).lerp(lightTracer, light);
+    gimbal.marker.color.copy(darkMarker).lerp(lightMarker, light);
+    coronaMaterial.color.copy(darkCorona).lerp(lightCorona, light);
     lattice.rotation.copy(shell.rotation);
     lattice.visible = quilt > 0.015;
     carrier.rotation.set(-0.15, time * -0.35, 0.28);
@@ -384,13 +408,12 @@ export function createSculpture(uniforms: Uniforms) {
     }
   }
 
-  function pinPosition(chapter: 1 | 2 | 3, target: THREE.Vector3, time: number) {
-    if (chapter === 1) {
+  function pinPosition(mode: ProjectSceneMode, target: THREE.Vector3, time: number) {
+    if (mode === "3MF") {
       const angle = time * 1.25;
       return scan.localToWorld(target.set(2.77 * Math.cos(angle), 0, 2.77 * Math.sin(angle)));
     }
-    if (chapter === 2) return target.setFromMatrixPosition(highlight.part.matrixWorld);
-    return gimbal.primary.localToWorld(target.set(3.09, .008, 0));
+    return target.setFromMatrixPosition(highlight.part.matrixWorld);
   }
 
   return { group, triangles, vertices, chunks: chunks.length, update, fadeNearChunks, pinPosition, pickables, signalSurface: highlight.surface };

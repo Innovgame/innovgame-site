@@ -1,12 +1,7 @@
 import * as THREE from "three";
+import type { ProjectSceneMode } from "../../data/site";
 import type { StageBox } from "./stageLayout";
 
-type PinChapter = 1 | 2 | 3;
-const labels = {
-  1: "SAX STREAM · LAYER CUT",
-  2: "CHUNK 04 · QUANTIZATION GRID",
-  3: "72-TICK AZIMUTH DIAL",
-};
 const knee = 28 / Math.sqrt(2);
 const gap = 7;
 
@@ -17,7 +12,7 @@ export function attachCallout(pin: HTMLElement, occluders: THREE.Mesh[], signalS
   const pixel = new THREE.Vector3();
   const ray = new THREE.Raycaster();
   const direction = new THREE.Vector3();
-  let chapter: PinChapter | undefined;
+  let currentLabel: string | undefined;
   let face = 1;
   let frame = 0;
   let labelWidth = 0;
@@ -25,21 +20,20 @@ export function attachCallout(pin: HTMLElement, occluders: THREE.Mesh[], signalS
 
   return {
     hide() {
-      if (chapter === undefined) return;
+      if (currentLabel === undefined) return;
       pin.removeAttribute("data-visible");
-      chapter = undefined;
+      currentLabel = undefined;
     },
     place(
-      next: PinChapter, point: THREE.Vector3, camera: THREE.Camera, slot: StageBox,
+      mode: ProjectSceneMode, text: string, point: THREE.Vector3, camera: THREE.Camera, slot: StageBox,
       width: number, height: number, reduced: boolean,
     ) {
-      if (chapter !== next) {
-        chapter = next;
-        label.textContent = labels[next];
-        pin.setAttribute("data-compact", "");
-        compactWidth = label.offsetWidth;
-        pin.removeAttribute("data-compact");
-        labelWidth = label.offsetWidth;
+      if (currentLabel !== text) {
+        currentLabel = text;
+        label.textContent = text;
+        // Monospace labels have a predictable advance at both label sizes.
+        compactWidth = text.length * 10.5 * .62;
+        labelWidth = text.length * 11.5 * .62;
         frame = 0;
       }
 
@@ -55,7 +49,7 @@ export function attachCallout(pin: HTMLElement, occluders: THREE.Mesh[], signalS
         ray.far = Math.max(0, direction.length() - .035);
         ray.set(camera.position, direction.normalize());
         const blocked = ray.intersectObjects(occluders, false)
-          .some(({ object }) => object.visible && (next !== 2 || object !== signalSurface));
+          .some(({ object }) => object.visible && (mode === "3MF" || object !== signalSurface));
         pin.toggleAttribute("data-occluded", blocked);
       }
 

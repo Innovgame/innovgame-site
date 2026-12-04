@@ -1,7 +1,7 @@
 import { Moon, Sun } from "lucide-react";
 import { useState } from "react";
 
-const themeColors = { light: "#E6E9ED", dark: "#0B0C0E" };
+const themeColors = { light: "#DADEE3", dark: "#0B0C0E" };
 
 export function ThemeToggle() {
   const [theme, setTheme] = useState<"light" | "dark">(() =>
@@ -24,10 +24,10 @@ export function ThemeToggle() {
   }
 
   const Icon = theme === "dark" ? Sun : Moon;
-  const label = theme === "dark" ? "切换至亮色模式" : "切换至暗色模式";
+  const label = theme === "dark" ? "切换到浅色" : "切换到深色";
   return (
     <button type="button" className="pill pill-outline theme-toggle" aria-label={label} title={label} onClick={toggleTheme}>
-      <Icon aria-hidden="true" size={17} strokeWidth={1.65} />
+      <Icon aria-hidden="true" size={18} strokeWidth={1.5} absoluteStrokeWidth />
     </button>
   );
 }

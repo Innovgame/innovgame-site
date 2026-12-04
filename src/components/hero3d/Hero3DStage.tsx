@@ -1,15 +1,11 @@
-import { Move, RotateCcw } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
-import { site } from "../../data/site";
-import type { ProjectId } from "../../data/site";
-import { createStageLayout } from "./stageLayout";
 import type { StageController } from "./stageScene";
-import { chapters, modeLabels, modes } from "./story";
-import type { DisplayMode, SceneInput } from "./story";
+import { chapters, closingChapterIndex, modeLabels, modes } from "./story";
+import type { DisplayMode, SceneInput, StageStats } from "./story";
 import type { StoryController } from "./storyScroll";
 
-const formatCount = new Intl.NumberFormat("en-US");
 const dialTicks = Array.from({ length: 17 }, (_, index) => {
   const angle = Math.PI * index / 16;
   const inner = index % 4 === 0 ? 10 : 13;
@@ -25,11 +21,11 @@ function StaticSculpture() {
     <svg className="stage-fallback-model" viewBox="0 0 720 720" fill="none" aria-hidden="true">
       <defs>
         <linearGradient id="fallback-alloy" x1="196" y1="147" x2="528" y2="553" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#B0BBCA" />
-          <stop offset=".28" stopColor="#4D5869" />
-          <stop offset=".55" stopColor="#202634" />
-          <stop offset=".76" stopColor="#818B99" />
-          <stop offset="1" stopColor="#303946" />
+          <stop style={{ stopColor: "var(--fb-a0)" }} />
+          <stop offset=".28" style={{ stopColor: "var(--fb-a1)" }} />
+          <stop offset=".55" style={{ stopColor: "var(--fb-a2)" }} />
+          <stop offset=".76" style={{ stopColor: "var(--fb-a3)" }} />
+          <stop offset="1" style={{ stopColor: "var(--fb-a4)" }} />
         </linearGradient>
         <radialGradient id="fallback-heat">
           <stop stopColor="#FFB980" stopOpacity=".72" />
@@ -47,10 +43,10 @@ function StaticSculpture() {
       <path d="M144 490c113 27 375-117 423-221M487 258c39 53 63 105 72 153" stroke="var(--signal)" strokeWidth="2" />
       <circle cx="360" cy="360" r="125" fill="url(#fallback-heat)" />
       <path d="m359 307 47 57-48 55-44-55 45-57Zm0 0 1 92m-46-35 46 35 46-35m-48 55 2-20" stroke="#FF9A66" strokeWidth="1.5" />
-      <use href="#fallback-knot" stroke="#111721" strokeWidth="65" strokeLinejoin="round" />
+      <use href="#fallback-knot" style={{ stroke: "var(--fb-outline)" }} strokeWidth="65" strokeLinejoin="round" />
       <use href="#fallback-knot" stroke="url(#fallback-alloy)" strokeWidth="60" strokeLinejoin="round" />
       <use href="#fallback-knot" stroke="url(#fallback-ticks)" strokeWidth="55" strokeLinejoin="round" />
-      <use href="#fallback-knot" stroke="#C6D3DC" strokeWidth="1.5" strokeOpacity=".85" />
+      <use href="#fallback-knot" style={{ stroke: "var(--fb-edge)" }} strokeWidth="1.5" strokeOpacity=".85" />
       <use href="#fallback-knot" stroke="var(--signal)" strokeWidth="2" strokeDasharray="40 167 15 195" />
       <path d="M78 360h68m429 0h69M360 78v36m0 490v35" stroke="currentColor" strokeOpacity=".5" />
       <circle cx="618" cy="255" r="4" fill="#F26A2E" />
@@ -59,15 +55,15 @@ function StaticSculpture() {
   );
 }
 
-export function Hero3DStage({ project, preview, story }: {
-  project: ProjectId | null;
-  preview: ProjectId | null;
+export function Hero3DStage({ project, story, onStats }: {
+  project: string | null;
+  onStats(stats: StageStats | null): void;
   story: RefObject<StoryController | null>;
 }) {
   const [mode, setMode] = useState<DisplayMode>("AUTO");
   const [chapter, setChapter] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
-  const input = useRef<SceneInput>({ mode, project, preview });
+  const input = useRef<SceneInput>({ mode, project });
   const chapterRef = useRef(0);
   const stage = useRef<StageController | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -75,16 +71,13 @@ export function Hero3DStage({ project, preview, story }: {
   const callout = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLElement>(null);
   const bearing = useRef<HTMLSpanElement>(null);
-  const readout = useRef<HTMLSpanElement>(null);
-  const engine = useRef<HTMLSpanElement>(null);
-  const vertices = useRef<HTMLElement>(null);
-  const chunks = useRef<HTMLElement>(null);
+  const progress = useRef<HTMLDivElement>(null);
   const selected = modes.indexOf(mode);
 
   useLayoutEffect(() => {
-    Object.assign(input.current, { mode, project, preview });
+    Object.assign(input.current, { mode, project });
     story.current?.invalidate();
-  }, [mode, project, preview, story]);
+  }, [mode, project, story]);
 
   useEffect(() => {
     const host = canvas.current;
@@ -95,13 +88,13 @@ export function Hero3DStage({ project, preview, story }: {
     let active = true;
     let webglReady = false;
     let controller: StageController | undefined;
-    const fallbackLayout = createStageLayout(timeline.root);
 
     let railProgress = NaN;
     const unsubscribe = timeline.subscribe((frame) => {
       if (railProgress !== frame.progress) {
         railProgress = frame.progress;
-        rail.current?.style.setProperty("--story-progress", (100 * railProgress).toFixed(2) + "%");
+        rail.current?.style.setProperty("--story-progress", String(railProgress));
+        progress.current?.style.setProperty("--story-progress", String(railProgress));
       }
       if (chapterRef.current !== frame.chapter) {
         chapterRef.current = frame.chapter;
@@ -109,11 +102,11 @@ export function Hero3DStage({ project, preview, story }: {
       }
       controller?.draw(frame, input.current);
       if (!webglReady) {
-        const sculpture = fallbackLayout(frame, input.current.project);
+        const sculpture = frame.drawerBox ?? frame.box;
         const px = (value: number) => value.toFixed(2) + "px";
         stillImage.style.setProperty("--fallback-x", px((sculpture.left + sculpture.right) / 2));
         stillImage.style.setProperty("--fallback-y", px((sculpture.top + sculpture.bottom) / 2));
-        stillImage.style.setProperty("--fallback-size", px(Math.min(sculpture.right - sculpture.left, sculpture.bottom - sculpture.top)));
+        stillImage.style.setProperty("--fallback-size", px(Math.max(0, Math.min(sculpture.right - sculpture.left, sculpture.bottom - sculpture.top))));
       }
     });
 
@@ -124,41 +117,39 @@ export function Hero3DStage({ project, preview, story }: {
       stage.current = null;
       timeline?.finishIntro();
       setStatus("unavailable");
+      onStats(null);
     }
 
-    const loadFrame = requestAnimationFrame(() => {
-      void import("./stageScene").then(({ mountStage }) => {
-        if (!active) return;
-        controller = mountStage(host, pin, timeline, {
-          ready(stats) {
-            if (!active) return;
-            webglReady = true;
-            if (engine.current) engine.current.textContent = "WEBGL2 · THREE r" + stats.revision;
-            if (vertices.current) vertices.current.textContent = formatCount.format(stats.vertices);
-            if (chunks.current) chunks.current.textContent = formatCount.format(stats.chunks);
-            timeline.beginIntro(stats.triangles);
-            setStatus("ready");
-          },
-          readout(label, azimuth, elevation) {
-            if (readout.current && readout.current.textContent !== label) readout.current.textContent = label;
-            const angles = "AZ " + azimuth.toString().padStart(3, "0") + "° · EL " + elevation + "°";
-            if (bearing.current && bearing.current.textContent !== angles) bearing.current.textContent = angles;
-          },
-          unavailable,
-        });
-        stage.current = controller ?? null;
-        timeline.invalidate();
-      }).catch(unavailable);
-    });
+    void import("./stageScene").then(({ mountStage }) => {
+      if (!active) return;
+      controller = mountStage(host, pin, timeline, {
+        ready(stats) {
+          if (!active) return;
+          webglReady = true;
+          onStats(stats);
+          timeline.beginIntro(stats.triangles);
+          setStatus("ready");
+        },
+        readout(azimuth, elevation) {
+          const angles = "AZ " + azimuth.toString().padStart(3, "0") + "° · EL " + elevation + "°";
+          if (bearing.current && bearing.current.textContent !== angles) bearing.current.textContent = angles;
+        },
+        nextMode() {
+          setMode((current) => modes[(modes.indexOf(current) + 1) % modes.length]);
+        },
+        unavailable,
+      });
+      stage.current = controller ?? null;
+      timeline.invalidate();
+    }).catch(unavailable);
 
     return () => {
       active = false;
-      cancelAnimationFrame(loadFrame);
       unsubscribe();
       controller?.dispose();
       stage.current = null;
     };
-  }, [story]);
+  }, [story, onStats]);
 
   function onModeKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     let next: number;
@@ -183,27 +174,7 @@ export function Hero3DStage({ project, preview, story }: {
         <div ref={canvas} className="stage-canvas" />
       </div>
 
-      <div className="viewfinder" data-status={status} data-chapter={chapter}>
-        <div className="viewfinder-frame" aria-hidden="true">
-          <i /><i /><i /><i />
-          <div className="viewfinder-ruler" />
-        </div>
-        <div className="viewport-mode" lang="en" aria-hidden="true">
-          <span className="viewport-signal" /><span ref={readout} />
-        </div>
-        <div className="viewport-data" lang="en">
-          <span ref={engine} />
-          <dl aria-label="核心雕塑几何">
-            <div><dt>VERTS</dt><dd ref={vertices} /></div>
-            <div><dt>CHUNKS</dt><dd ref={chunks} /></div>
-          </dl>
-        </div>
-        <div className="viewport-bearing" lang="en" aria-hidden="true">
-          <span ref={bearing} />
-          <span className="viewport-drag"><Move size={13} strokeWidth={1.5} /> DRAG</span>
-        </div>
-        {status === "unavailable" && <p className="sr-only" role="status">{site.name}已切换为静态雕塑展示。</p>}
-      </div>
+      {status === "unavailable" && <p className="sr-only" role="status">当前环境未启用 WebGL2，已切换为静态核心展示。</p>}
 
       <div ref={callout} className="callout-pin" aria-hidden="true" lang="en">
         <div className="callout-anchor">
@@ -215,12 +186,13 @@ export function Hero3DStage({ project, preview, story }: {
         <span className="callout-label" />
       </div>
 
+      <div ref={progress} className="mobile-progress" aria-hidden="true" />
       <nav ref={rail} className="chapter-rail" aria-label="镜头章节">
         <ol>
           {chapters.map(({ id, label, title }, index) => (
             <li key={id}>
               <a href={"#" + id} aria-label={title} aria-current={chapter === index ? "location" : undefined}>
-                <span className="chapter-number">0{index + 1}</span>
+                <span className="chapter-number">{String(index + 1).padStart(2, "0")}</span>
                 <span className="chapter-label" lang="en">{label}</span>
                 <span className="chapter-tick" aria-hidden="true" />
               </a>
@@ -230,7 +202,7 @@ export function Hero3DStage({ project, preview, story }: {
       </nav>
 
       {status !== "unavailable" && (
-        <div className="camera-dock" data-index={selected}>
+        <div className="camera-dock" data-index={selected} data-hidden={chapter === closingChapterIndex || project !== null ? "" : undefined}>
           <svg className="camera-dial" viewBox="0 0 40 25" aria-hidden="true">
             {dialTicks.map((line, index) => <line {...line} key={index} />)}
             <path className="camera-needle" d="M20 20V2" /><circle cx="20" cy="20" r="2" />
@@ -250,8 +222,9 @@ export function Hero3DStage({ project, preview, story }: {
             ))}
           </div>
           <button className="camera-reset" type="button" aria-label="重置视角" title="重置视角" onClick={() => stage.current?.resetView()}>
-            <RotateCcw size={16} strokeWidth={1.65} aria-hidden="true" />
+            <RotateCcw size={18} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />
           </button>
+          <span ref={bearing} className="viewport-bearing hud" lang="en" aria-hidden="true" />
         </div>
       )}
     </>

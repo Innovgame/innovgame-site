@@ -1,22 +1,24 @@
 import { useId } from "react";
-import type { ProjectId } from "../../data/site";
+import type { PipelineStage, Project } from "../../data/site";
 
 type Box = { x: number; y: number; width: number; height: number };
-type Node = Box & { label: string; caption: string; tone?: "worker" | "signal" | "optional" };
+type Node = Box & { label: string; caption?: string; tone?: "worker" | "signal" | "optional" };
 type Layout = {
   nodes: Node[];
   arrows: string[];
   lane?: Box;
+  viewBox?: string;
+  compact?: boolean;
 };
 
-const diagrams = {
+const diagrams = new Map<string, { label: string; landscape: Layout; portrait: Layout }>(Object.entries({
   f3mf: {
-    label: "3MF 压缩包经 SAX 流式解析与 Web Worker 处理，再构建 Three.js 模型。",
+    label: "3MF 压缩包在 Web Worker 中以 SAX 流式解析，结果交给 Three.js 构建模型。",
     landscape: {
       nodes: [
         { x: 16, y: 74, width: 102, height: 72, label: "3MF", caption: "压缩包" },
         { x: 151, y: 74, width: 102, height: 72, label: "SAX", caption: "流式解析" },
-        { x: 286, y: 74, width: 128, height: 72, label: "Web Worker", caption: "SAX 泳道", tone: "worker" },
+        { x: 286, y: 74, width: 128, height: 72, label: "Web Worker", caption: "并行解析", tone: "worker" },
         { x: 447, y: 74, width: 97, height: 72, label: "Three.js", caption: "构建器" },
       ],
       arrows: ["M118 110H151", "M253 110H286", "M414 110H447"],
@@ -26,7 +28,7 @@ const diagrams = {
       nodes: [
         { x: 63, y: 18, width: 154, height: 72, label: "3MF", caption: "压缩包" },
         { x: 63, y: 122, width: 154, height: 72, label: "SAX", caption: "流式解析" },
-        { x: 63, y: 226, width: 154, height: 72, label: "Web Worker", caption: "SAX 泳道", tone: "worker" },
+        { x: 63, y: 226, width: 154, height: 72, label: "Web Worker", caption: "并行解析", tone: "worker" },
         { x: 63, y: 330, width: 154, height: 72, label: "Three.js", caption: "构建器" },
       ],
       arrows: ["M140 90V122", "M140 194V226", "M140 298V330"],
@@ -34,7 +36,7 @@ const diagrams = {
     },
   },
   mqlt: {
-    label: "三角网格拆为独立分块，在共享网格上量化。分块可选经 Draco Worker 编码，再写入 MQLT 容器。",
+    label: "三角网格切成独立分块，在共享量化体积上取整；可选经 Draco Worker 池编码，最后写入 MQLT 容器。",
     landscape: {
       nodes: [
         { x: 16, y: 50, width: 96, height: 66, label: "三角网格", caption: "输入" },
@@ -68,7 +70,27 @@ const diagrams = {
       ],
     },
   },
-} satisfies Record<ProjectId, { label: string; landscape: Layout; portrait: Layout }>;
+} satisfies Record<string, { label: string; landscape: Layout; portrait: Layout }>));
+
+function stageLayout(stages: readonly PipelineStage[], portrait: boolean): Layout {
+  const padding = 16;
+  const gap = 28;
+  const height = 62;
+  const nodes = stages.map(({ label, shortLabel, tone }, index) => {
+    const width = portrait ? 248 : Math.max(96, (shortLabel ?? label).length * 14 + 24);
+    return { label: shortLabel ?? label, tone, width, height, x: padding, y: padding + (portrait ? index * (height + gap) : 0) };
+  });
+  const arrows = nodes.slice(1).map((node, index) => {
+    const previous = nodes[index];
+    if (portrait) return "M140 " + (previous.y + height) + "V" + node.y;
+    const edge = previous.x + previous.width;
+    node.x = edge + gap;
+    return "M" + edge + " " + (padding + height / 2) + "H" + node.x;
+  });
+  const last = nodes[nodes.length - 1];
+  const width = last.x + last.width + padding;
+  return { nodes, arrows, viewBox: "0 0 " + width + " " + (last.y + height + padding), compact: !portrait && width <= 420 };
+}
 
 function Flow({ layout, label, portrait = false }: {
   layout: Layout;
@@ -81,7 +103,8 @@ function Flow({ layout, label, portrait = false }: {
   return (
     <svg
       className={portrait ? "diagram diagram--portrait" : "diagram diagram--landscape"}
-      viewBox={portrait ? "0 0 280 420" : "0 0 560 220"}
+      viewBox={layout.viewBox ?? (portrait ? "0 0 280 420" : "0 0 560 220")}
+      data-compact={layout.compact ? "" : undefined}
       role="img"
       aria-label={label}
     >
@@ -94,27 +117,32 @@ function Flow({ layout, label, portrait = false }: {
         </pattern>
       </defs>
 
-      {layout.lane && <rect className="diagram-lane" {...layout.lane} rx="14" />}
+      {layout.lane && <rect className="diagram-lane" {...layout.lane} rx="12" />}
       {layout.arrows.map((path) => (
         <path key={path} className="diagram-line" d={path} markerEnd={"url(#" + arrowId + ")"} />
       ))}
 
       {layout.nodes.map(({ x, y, width, height, label, caption, tone }) => (
-        <g key={label} className="diagram-node" data-tone={tone}>
-          <rect className="diagram-node-box" x={x} y={y} width={width} height={height} rx="10" />
+        <g key={x + ":" + y} className="diagram-node" data-tone={tone}>
+          <rect className="diagram-node-box" x={x} y={y} width={width} height={height} rx="2" />
           {tone === "optional" && (
-            <rect x={x} y={y} width={width} height={height} rx="10" fill={"url(#" + hatchId + ")"} />
+            <rect x={x} y={y} width={width} height={height} rx="2" fill={"url(#" + hatchId + ")"} />
           )}
-          <text x={x + width / 2} y={y + height / 2 - 8} className="diagram-node-label">{label}</text>
-          <text x={x + width / 2} y={y + height / 2 + 13} className="diagram-node-caption">{caption}</text>
+          <text x={x + width / 2} y={y + height / 2 - (caption ? 8 : 0)} className="diagram-node-label"
+            textLength={layout.viewBox && label.length * 14 > width - 18 ? width - 18 : undefined} lengthAdjust="spacingAndGlyphs">{label}</text>
+          {caption && <text x={x + width / 2} y={y + height / 2 + 13} className="diagram-node-caption">{caption}</text>}
         </g>
       ))}
     </svg>
   );
 }
 
-export function ProjectDiagram({ project }: { project: ProjectId }) {
-  const { label, landscape, portrait } = diagrams[project];
+export function ProjectDiagram({ project }: { project: Project }) {
+  const custom = diagrams.get(project.id);
+  const stages = project.stages.length ? project.stages : [{ label: "暂无数据流" }];
+  const label = custom?.label ?? stages.map((stage) => stage.label).join(" → ");
+  const landscape = custom?.landscape ?? stageLayout(stages, false);
+  const portrait = custom?.portrait ?? stageLayout(stages, true);
 
   return (
     <div className="diagram-surface">

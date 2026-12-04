@@ -1,4 +1,3 @@
-import { gsap } from "gsap";
 import * as THREE from "three";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
@@ -8,14 +7,15 @@ import { placeCamera, storyLook } from "./choreography";
 import { createDust, createSculpture } from "./sculpture";
 import { createBackdrop, createFloorShader, createShaderUniforms } from "./shaders";
 import { attachCallout } from "./calloutPins";
-import { createStageLayout } from "./stageLayout";
-import type { ChapterIndex, SceneInput, StoryFrame } from "./story";
+import { chapters, projectChapterIndex, unit } from "./story";
+import type { ChapterIndex, SceneInput, StageStats, StoryFrame } from "./story";
 import type { StoryController } from "./storyScroll";
 import { attachTurntable } from "./turntable";
 
 type Callbacks = {
-  ready(stats: { revision: string; triangles: number; vertices: number; chunks: number }): void;
-  readout(label: string, azimuth: number, elevation: number): void;
+  ready(stats: StageStats): void;
+  readout(azimuth: number, elevation: number): void;
+  nextMode(): void;
   unavailable(): void;
 };
 
@@ -67,12 +67,8 @@ function studioReflection(renderer: THREE.WebGLRenderer) {
   }
 }
 
-const rooms = [
-  new THREE.Vector3(), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1),
-];
-
 export function mountStage(
-  host: HTMLElement, pin: HTMLElement, story: Pick<StoryController, "root" | "invalidate">, callbacks: Callbacks,
+  host: HTMLElement, pin: HTMLElement, story: Pick<StoryController, "invalidate">, callbacks: Callbacks,
 ): StageController | undefined {
   const canvas = document.createElement("canvas");
   const options: WebGLContextAttributes = { alpha: false, antialias: false, powerPreference: "high-performance" };
@@ -87,7 +83,6 @@ export function mountStage(
   const events = new AbortController();
   const { signal } = events;
   const coarse = window.matchMedia("(pointer: coarse)");
-  const effects = gsap.context(() => {}, host);
   let renderer: THREE.WebGLRenderer | undefined;
   let environment: THREE.WebGLRenderTarget | undefined;
   let composer: EffectComposer | undefined;
@@ -101,7 +96,6 @@ export function mountStage(
     if (disposed) return;
     disposed = true;
     events.abort();
-    effects.revert();
     observer?.disconnect();
     themeObserver?.disconnect();
     disposeObjects(scene);
@@ -140,7 +134,7 @@ export function mountStage(
 
     const uniforms = createShaderUniforms();
     const darkFog = new THREE.Color("#263549");
-    const lightFog = new THREE.Color().setRGB(.98, 1.01, 1.06, THREE.LinearSRGBColorSpace);
+    const lightFog = new THREE.Color().setRGB(0.73, 0.81, 0.94, THREE.LinearSRGBColorSpace);
     const fog = new THREE.FogExp2(darkFog, 0.018);
     scene.fog = fog;
     const sculpture = createSculpture(uniforms);
@@ -152,6 +146,14 @@ export function mountStage(
     const rim = new THREE.DirectionalLight("#FF9B6A", 2.25);
     const fill = new THREE.HemisphereLight("#BEDBFF", "#566073", 0.86);
     rim.position.set(-3.1, 2.8, -5.5);
+    const darkKey = key.color.clone();
+    const lightKey = new THREE.Color("#F6F8FF");
+    const darkRim = rim.color.clone();
+    const lightRim = new THREE.Color("#FF8A4C");
+    const darkSky = fill.color.clone();
+    const lightSky = new THREE.Color("#E2EAF4");
+    const darkGround = fill.groundColor.clone();
+    const lightGround = new THREE.Color("#7D7268");
     scene.add(backdrop, floor, group, dust, key, rim, fill);
 
     let width = 0;
@@ -163,31 +165,20 @@ export function mountStage(
     let previousChapter: ChapterIndex | undefined;
     let previousMode: SceneInput["mode"] | undefined;
     let previousProject: SceneInput["project"] = null;
-    let drawerChapter: ChapterIndex = 1;
+    let drawerChapter: ChapterIndex = 0;
     let lastReadout = -Infinity;
     let focused = 0;
+    let modeTransition: { start: number; scan: number; quilt: number; wire: number } | undefined;
     let theme = Number(document.documentElement.dataset.theme === "light");
-    const spring = { yaw: 0, roll: 0, scale: 1 };
-    let kick: gsap.core.Timeline;
-    let wipe: gsap.core.Tween;
-    effects.add(() => {
-      kick = gsap.timeline({ paused: true })
-        .to(spring, { yaw: .19, roll: -.055, scale: 1.035, duration: .066, ease: "power2.out" })
-        .to(spring, { yaw: 0, roll: 0, scale: 1, duration: .484, ease: "elastic.out(1, 0.55)" });
-      wipe = gsap.fromTo(uniforms.uWipe, { value: 0 }, {
-        value: 1, duration: .81, ease: "power2.inOut", paused: true, immediateRender: false,
-      });
-    });
-
-    const stageLayout = createStageLayout(story.root);
+    const room = new THREE.Vector3();
     const callout = attachCallout(pin, pickables, sculpture.signalSurface);
     const hitTest = new THREE.Raycaster();
     const pixel = new THREE.Vector2();
     const pinWorld = new THREE.Vector3();
     const turntable = attachTurntable(host, canvas, signal, story.invalidate, (x, y) => {
-      if (still || !ready || !group.visible) return;
+      if (!ready || !group.visible) return;
       hitTest.setFromCamera(pixel.set(x / width * 2 - 1, 1 - y / height * 2), camera);
-      if (hitTest.intersectObjects(pickables, false).some(({ object }) => object.visible)) kick.invalidate().restart();
+      if (hitTest.intersectObjects(pickables, false).some(({ object }) => object.visible)) callbacks.nextMode();
     });
 
     function resize() {
@@ -214,28 +205,13 @@ export function mountStage(
         const { now, dt, progress, chapter, reduced } = frame;
         still = reduced;
         const step = (value: number, goal: number, speed: number) => still || !ready ? goal : THREE.MathUtils.damp(value, goal, speed, dt);
-        if (input.project) drawerChapter = input.project === "f3mf" ? 1 : 2;
+        if (input.project) drawerChapter = projectChapterIndex(input.project);
         focused = step(focused, Number(input.project !== null), 9);
         const look = storyLook(input, frame, drawerChapter, focused);
-        const room = rooms[look.room];
-        const changed = chapter !== previousChapter || input.mode !== previousMode || input.project !== previousProject;
-        if (!ready || still) {
-          kick.pause(0);
-          spring.yaw = spring.roll = 0;
-          spring.scale = 1;
-          wipe.pause();
-          uniforms.uWipe.value = 1;
-          uniforms.uRoomFrom.value.copy(room);
-          uniforms.uRoomTo.value.copy(room);
-        } else if (changed) {
-          const swept = THREE.MathUtils.smoothstep(uniforms.uWipe.value, .26, .73);
-          uniforms.uRoomFrom.value.lerp(uniforms.uRoomTo.value, swept);
-          uniforms.uRoomTo.value.copy(room);
-          uniforms.uWipe.value = 0;
-          kick.invalidate().restart();
-          wipe.restart();
-        } else {
-          uniforms.uRoomTo.value.lerp(room, 1 - Math.exp(-5 * dt));
+        const modeChanged = input.mode !== previousMode || input.project !== previousProject;
+        const changed = chapter !== previousChapter || modeChanged;
+        if (modeChanged && !still && ready) {
+          modeTransition = { start: now, scan: uniforms.uScan.value, quilt: uniforms.uQuilt.value, wire: uniforms.uWire.value };
         }
         previousChapter = chapter;
         previousMode = input.mode;
@@ -243,34 +219,55 @@ export function mountStage(
 
         theme = step(theme, Number(document.documentElement.dataset.theme === "light"), 8.5);
         uniforms.uLight.value = theme;
+        // The light sweep follows the same scroll-sampled transition as the camera.
+        uniforms.uWipe.value = frame.transition?.mix ?? 1;
         fog.color.copy(darkFog).lerp(lightFog, theme);
-        fog.density = THREE.MathUtils.lerp(.018, .012, theme);
+        fog.density = THREE.MathUtils.lerp(.018, .016, theme);
         if (bloom) {
-          bloom.strength = THREE.MathUtils.lerp(.55, .12, theme);
-          bloom.threshold = THREE.MathUtils.lerp(.85, 2.4, theme);
+          bloom.strength = THREE.MathUtils.lerp(.55, .08, theme);
+          bloom.threshold = THREE.MathUtils.lerp(.85, 2.2, theme);
         }
-        uniforms.uScan.value = step(uniforms.uScan.value, look.scan, 7.4);
-        uniforms.uQuilt.value = step(uniforms.uQuilt.value, look.quilt, 6.3);
-        uniforms.uWire.value = step(uniforms.uWire.value, look.wire, 7.4);
+        // The scroll-driven channels are sampled directly from the shared clock.
+        // Explicit mode changes remain responsive even when the document is stopped.
+        if (modeTransition && !still) {
+          const t = unit((now - modeTransition.start) / 240);
+          const mix = 1 - (1 - t) ** 2;
+          uniforms.uScan.value = THREE.MathUtils.lerp(modeTransition.scan, look.scan, mix);
+          uniforms.uQuilt.value = THREE.MathUtils.lerp(modeTransition.quilt, look.quilt, mix);
+          uniforms.uWire.value = THREE.MathUtils.lerp(modeTransition.wire, look.wire, mix);
+          if (t === 1) modeTransition = undefined;
+        } else {
+          uniforms.uScan.value = look.scan;
+          uniforms.uQuilt.value = look.quilt;
+          uniforms.uWire.value = look.wire;
+          modeTransition = undefined;
+        }
+        room.set(uniforms.uScan.value, uniforms.uQuilt.value, uniforms.uWire.value);
+        uniforms.uRoomFrom.value.copy(room);
+        uniforms.uRoomTo.value.copy(room);
         if (!still) time += dt;
         uniforms.uTime.value = time;
         uniforms.uScanY.value = still ? 0.12 : -2.28 + 4.56 * (0.5 - 0.5 * Math.cos(time * 1.17 + 0.88));
 
         turntable.step(frame);
         const { orbit } = turntable;
-        const sculptureBox = stageLayout(frame, input.project);
-        const framing = placeCamera(camera, look.pose, width, height, sculptureBox, orbit, frame.opening);
+        const sculptureBox = frame.drawerBox ?? frame.box;
+        const push = reduced ? 1 : THREE.MathUtils.lerp(1, .94, frame.hold);
+        const framing = placeCamera(camera, look.pose, width, height, sculptureBox, orbit, frame.opening, push);
         backdrop.material.uniforms.uHotspot.value.set(framing.x, framing.y);
         key.position.set(4.8 + orbit.x * 1.8, 4.8 - orbit.y * 1.3, 4.2);
-        key.intensity = THREE.MathUtils.lerp(3.1, 2.05, theme);
-        rim.intensity = THREE.MathUtils.lerp(2.25, 0.85, theme);
-        fill.intensity = THREE.MathUtils.lerp(0.86, 1.38, theme);
+        key.color.copy(darkKey).lerp(lightKey, theme);
+        key.intensity = THREE.MathUtils.lerp(3.1, 3.6, theme);
+        rim.color.copy(darkRim).lerp(lightRim, theme);
+        rim.intensity = THREE.MathUtils.lerp(2.25, 2.8, theme);
+        fill.color.copy(darkSky).lerp(lightSky, theme);
+        fill.groundColor.copy(darkGround).lerp(lightGround, theme);
+        fill.intensity = THREE.MathUtils.lerp(0.86, 0.50, theme);
         dust.position.set(-orbit.x * 0.18, orbit.y * 0.11, 0);
         const radius = sculpture.update(time, progress);
         const scale = Math.max(.0001, framing.maxModelRadius / radius * .91);
         group.visible = framing.maxModelRadius > .01;
-        group.scale.setScalar(scale * spring.scale);
-        group.rotation.set(0, spring.yaw, spring.roll);
+        group.scale.setScalar(scale);
         group.updateMatrixWorld(true);
         sculpture.fadeNearChunks(camera);
         floor.position.y = -3.24 * scale;
@@ -282,10 +279,13 @@ export function mountStage(
           callbacks.ready({ revision: THREE.REVISION, triangles, vertices, chunks });
         }
 
-        const pinStrength = [0, uniforms.uScan.value, uniforms.uQuilt.value, uniforms.uWire.value][chapter];
-        if (chapter !== 0 && pinStrength > .40 && group.visible && !input.project) {
-          const point = sculpture.pinPosition(chapter, pinWorld, time);
-          callout.place(chapter, point, camera, sculptureBox, width, height, still);
+        const current = chapters[chapter];
+        const pinScene = current.kind === "project" ? current.project.scene : undefined;
+        const strengths = { "3MF": uniforms.uScan.value, MQLT: uniforms.uQuilt.value, WIRE: uniforms.uWire.value };
+        if (pinScene?.calloutLabel && strengths[pinScene.mode] > .40 &&
+            !frame.transition && !frame.mobile && group.visible && !input.project) {
+          const point = sculpture.pinPosition(pinScene.mode, pinWorld, time);
+          callout.place(pinScene.mode, pinScene.calloutLabel, point, camera, sculptureBox, width, height, still);
         } else {
           callout.hide();
         }
@@ -293,10 +293,9 @@ export function mountStage(
         if (now - lastReadout > 81 || still || changed) {
           const azimuth = (Math.round(THREE.MathUtils.radToDeg(Math.atan2(camera.position.x, camera.position.z))) + 360) % 360;
           const elevation = Math.round(THREE.MathUtils.radToDeg(Math.atan2(camera.position.y, Math.hypot(camera.position.x, camera.position.z))));
-          callbacks.readout(look.label, azimuth, elevation);
+          callbacks.readout(azimuth, elevation);
           lastReadout = now;
         }
-        if (!still) story.invalidate();
       } catch {
         dispose();
         callbacks.unavailable();

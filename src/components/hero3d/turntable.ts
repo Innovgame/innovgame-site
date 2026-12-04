@@ -1,3 +1,4 @@
+import { chapterMode, chapters } from "./story";
 import type { StoryFrame } from "./story";
 
 const degrees = Math.PI / 180;
@@ -84,7 +85,7 @@ export function attachTurntable(
   return {
     orbit,
     step({ now, dt, delta, chapter, reduced }: StoryFrame) {
-      yawLimit = (chapter === 1 ? 25 : 40) * degrees;
+      yawLimit = (chapterMode(chapters[chapter]) === "3MF" ? 25 : 40) * degrees;
       if (reduced) {
         orbit.x = orbit.y = yawVelocity = pitchVelocity = 0;
       } else {
