@@ -21,6 +21,8 @@
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/github/license/Innovgame/innovgame-site?color=FF2B6E"></a>
 </p>
 
+<a href="https://innovgame.github.io/innovgame-site/"><img alt="橙子的技术小栈 WebGL2 暗色 3D 舞台预览" src="docs/images/hero-preview.png"></a>
+
 ```bash
 pnpm install
 pnpm dev
